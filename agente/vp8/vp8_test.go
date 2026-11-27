@@ -58,3 +58,38 @@ func TestMudarTaxaEmExecucao(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Erro -2 da libvpx: o pacote nao cabe no buffer de saida. O codificador deve
+// crescer o buffer e devolver o mesmo quadro, sem perder nada.
+func TestRecuperaQuandoOBufferDeSaidaECurto(t *testing.T) {
+	const w, h = 320, 240
+	enc, err := Novo(Opcoes{Largura: w, Altura: h, FPS: 30, Kbps: 1000, Threads: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer enc.Fechar()
+	enc.saida = make([]byte, 16) // propositalmente minusculo
+	quadro := make([]byte, w*h*3/2)
+	for i := 0; i < w*h; i++ {
+		quadro[i] = byte(i * 7 % 251)
+	}
+	d, chave, err := enc.Codificar(quadro, 0, 33, false)
+	if err != nil || len(d) < 32 || !chave {
+		t.Fatalf("deveria recuperar do erro -2: len=%d chave=%v err=%v", len(d), chave, err)
+	}
+	if d[3] != 0x9d || d[4] != 0x01 || d[5] != 0x2a {
+		t.Fatalf("cabecalho VP8 inesperado: % x", d[:10])
+	}
+	if len(enc.saida) <= 16 {
+		t.Fatal("o buffer deveria ter crescido")
+	}
+}
+
+func TestBufferInicialFolgado(t *testing.T) {
+	if n := tamanhoInicialSaida(1920, 1080); n < 1920*1080*2 {
+		t.Fatalf("buffer inicial pequeno: %d", n)
+	}
+	if n := tamanhoInicialSaida(2, 2); n < 256<<10 {
+		t.Fatalf("minimo de 256 KiB: %d", n)
+	}
+}

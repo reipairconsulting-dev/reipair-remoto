@@ -4,12 +4,18 @@ import (
 	"bytes"
 	"errors"
 	"image"
+	"log"
 
 	"github.com/kbinani/screenshot"
 )
 
 // errSemQuadro: ainda nao chegou o primeiro quadro (nao e falha).
 var errSemQuadro = errors.New("sem quadro ainda")
+
+// errRecriarCaptura: o capturador perdeu a tela (troca de resolucao, bloqueio,
+// driver resetado, monitor desligado). Quem captura deve fechar tudo, esperar,
+// reler os limites do monitor e recriar capturador e codificador.
+var errRecriarCaptura = errors.New("recriar a captura")
 
 // Capturador entrega os pixels do monitor. O slice devolvido so vale ate a
 // proxima chamada. espera e o tempo maximo (ms) para aguardar um quadro novo;
@@ -55,7 +61,18 @@ func (capturaKbinani) Fechar() {}
 func novaCaptura(modo string, bounds image.Rectangle, monitor int) (Capturador, error) {
 	switch modo {
 	case "dxgi":
-		return novaCapturaDXGI(bounds, monitor)
+		c, err := novaCapturaDXGI(bounds, monitor)
+		if err == nil {
+			return c, nil
+		}
+		// R5: sem saida DXGI para este monitor (ou sem DXGI no ambiente, como em
+		// sessao remota), o GDI assume sozinho.
+		log.Printf("captura DXGI indisponivel (%v); usando GDI", err)
+		g, err2 := novaCapturaGDI(bounds)
+		if err2 != nil {
+			return nil, err2
+		}
+		return &comComparacao{Capturador: g}, nil
 	case "kbinani":
 		return &comComparacao{Capturador: capturaKbinani{bounds}}, nil
 	case "gdi":

@@ -56,11 +56,28 @@ static int enc_init(enc_t *e, int w, int h, int fps, int kbps, int threads, int 
 	return 0;
 }
 
+// enc_packet copia o primeiro pacote de quadro pendente para out. Devolve o
+// tamanho (0 = sem saida) ou -2 se nao cabe em out_cap (need recebe o tamanho
+// necessario; o pacote continua valido ate o proximo encode).
+static int enc_packet(enc_t *e, unsigned char *out, int out_cap, int *is_key, int *need) {
+	vpx_codec_iter_t it = NULL;
+	const vpx_codec_cx_pkt_t *pkt;
+	while ((pkt = vpx_codec_get_cx_data(&e->ctx, &it)) != NULL) {
+		if (pkt->kind != VPX_CODEC_CX_FRAME_PKT) continue;
+		*need = (int)pkt->data.frame.sz;
+		if (*need > out_cap) return -2;
+		memcpy(out, pkt->data.frame.buf, pkt->data.frame.sz);
+		*is_key = (pkt->data.frame.flags & VPX_FRAME_IS_KEY) ? 1 : 0;
+		return *need;
+	}
+	return 0;
+}
+
 // enc_encode codifica um quadro I420 contiguo (Y, depois U, depois V) e copia
-// o primeiro pacote de quadro para out. Devolve o tamanho (0 = sem saida) ou
-// valor negativo em erro.
+// o primeiro pacote de quadro para out. Devolve o tamanho (0 = sem saida),
+// -2 se out e pequeno demais (use enc_packet com um buffer maior) ou -1 em erro.
 static int enc_encode(enc_t *e, unsigned char *buf, long long pts, unsigned long dur, int force_kf,
-                      unsigned char *out, int out_cap, int *is_key) {
+                      unsigned char *out, int out_cap, int *is_key, int *need) {
 	vpx_image_t *img = &e->img;
 	memset(img, 0, sizeof(*img));
 	img->fmt = VPX_IMG_FMT_I420;
@@ -79,19 +96,7 @@ static int enc_encode(enc_t *e, unsigned char *buf, long long pts, unsigned long
 	vpx_codec_err_t err = vpx_codec_encode(&e->ctx, img, pts, dur, flags, VPX_DL_REALTIME);
 	memset(img->planes, 0, sizeof(img->planes)); // nao reter ponteiro do Go
 	if (err != VPX_CODEC_OK) return -1;
-
-	vpx_codec_iter_t it = NULL;
-	const vpx_codec_cx_pkt_t *pkt;
-	int n = 0;
-	while ((pkt = vpx_codec_get_cx_data(&e->ctx, &it)) != NULL) {
-		if (pkt->kind != VPX_CODEC_CX_FRAME_PKT) continue;
-		if ((int)pkt->data.frame.sz > out_cap) return -2;
-		memcpy(out, pkt->data.frame.buf, pkt->data.frame.sz);
-		*is_key = (pkt->data.frame.flags & VPX_FRAME_IS_KEY) ? 1 : 0;
-		n = (int)pkt->data.frame.sz;
-		break;
-	}
-	return n;
+	return enc_packet(e, out, out_cap, is_key, need);
 }
 
 static void enc_close(enc_t *e) {
@@ -125,6 +130,10 @@ type Opcoes struct {
 	DropFrame       int  // limiar de descarte de quadros do controle de taxa (0 = nunca descarta)
 }
 
+// tamanhoInicialSaida: quadro-chave de tela com texto fino pode passar de w*h
+// bytes; comeca folgado e Codificar ainda cresce o buffer se precisar.
+func tamanhoInicialSaida(w, h int) int { return max(w*h*2, 256<<10) }
+
 // Novo cria um codificador VP8. w e h devem ser pares.
 func Novo(o Opcoes) (*Encoder, error) {
 	w, h := o.Largura, o.Altura
@@ -148,11 +157,14 @@ func Novo(o Opcoes) (*Encoder, error) {
 		return nil, errors.New("largura e altura devem ser pares e positivas")
 	}
 	e := (*C.enc_t)(C.malloc(C.size_t(unsafe.Sizeof(C.enc_t{}))))
+	if e == nil {
+		return nil, errors.New("libvpx: sem memoria para o codificador")
+	}
 	if rc := C.enc_init(e, C.int(w), C.int(h), C.int(fps), C.int(kbps), C.int(threads), C.int(cpuUsed), resiliente, C.int(o.DropFrame), C.int(maxq)); rc != 0 {
 		C.free(unsafe.Pointer(e))
 		return nil, fmt.Errorf("libvpx: falha ao iniciar codificador (codigo %d)", int(rc))
 	}
-	return &Encoder{e: e, w: w, h: h, saida: make([]byte, w*h), ultimo: -1}, nil
+	return &Encoder{e: e, w: w, h: h, saida: make([]byte, tamanhoInicialSaida(w, h)), ultimo: -1}, nil
 }
 
 // Codificar codifica um quadro. i420 deve ter w*h*3/2 bytes. O slice devolvido
@@ -168,13 +180,20 @@ func (c *Encoder) Codificar(i420 []byte, ptsMs int64, durMs int, forcarChave boo
 	if durMs < 1 {
 		durMs = 1
 	}
-	var ehChave C.int
+	var ehChave, precisa C.int
 	f := C.int(0)
 	if forcarChave {
 		f = 1
 	}
 	n := C.enc_encode(c.e, (*C.uchar)(unsafe.Pointer(&i420[0])), C.longlong(ptsMs), C.ulong(durMs), f,
-		(*C.uchar)(unsafe.Pointer(&c.saida[0])), C.int(len(c.saida)), &ehChave)
+		(*C.uchar)(unsafe.Pointer(&c.saida[0])), C.int(len(c.saida)), &ehChave, &precisa)
+	if n == -2 {
+		// O pacote nao coube (erro -2): cresce o buffer e le o MESMO pacote de novo
+		// (a libvpx o mantem ate o proximo encode). Sem isso o quadro se perdia e a
+		// sessao caia.
+		c.saida = make([]byte, max(int(precisa)*2, 2*len(c.saida)))
+		n = C.enc_packet(c.e, (*C.uchar)(unsafe.Pointer(&c.saida[0])), C.int(len(c.saida)), &ehChave, &precisa)
+	}
 	if n < 0 {
 		return nil, false, fmt.Errorf("libvpx: erro ao codificar (codigo %d)", int(n))
 	}

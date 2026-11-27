@@ -30,10 +30,16 @@ jobs:
         run: |
           go test ./agente/taxa ./agente/imagem ./agente/entrada ./sinal ./scripts/...
           (cd protocolo && go test ./...)
+      - name: go test -race (detector de corrida precisa de cgo; o gcc ja vem no runner)
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          go test -race ./agente/taxa ./agente/imagem ./agente/entrada ./sinal ./scripts/...
+          (cd protocolo && go test -race ./...)
       - name: Gate de licencas e dominio puro
         run: go run ./scripts/fitness todas
-      - name: Teste do Worker de sinalizacao
-        run: node --test sinal-worker/test/sala.test.mjs
+      - name: Testes do Worker de sinalizacao e das regras da pagina
+        run: node --test "sinal-worker/test/*.test.mjs"
 
   # Pacotes com cgo (libvpx, conversao em C) e Windows (DXGI, SendInput).
   windows:
@@ -64,5 +70,12 @@ jobs:
         run: go vet ./...
       - name: go test
         run: go test ./...
+      - name: go test -race
+        run: go test -race ./...
+      - name: Gate de licencas com CGO_ENABLED=1 (so o build Windows com cgo traz libvpx e o yuv em C)
+        run: go run ./scripts/fitness todas
       - name: Compila o agente (um unico .exe, ligado de forma estatica)
         run: go build -trimpath -ldflags "-s -w -extldflags=-static" -o dist/agente.exe ./agente
+      - name: Textos de licenca das bibliotecas nativas vao junto no dist
+        shell: pwsh
+        run: Copy-Item -Recurse -Force licencas dist/licencas

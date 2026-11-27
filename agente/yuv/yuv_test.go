@@ -22,7 +22,9 @@ func TestIgualAReferenciaEmGo(t *testing.T) {
 		ref := imagem.NovoI420(w, h)
 		imagem.ConverterPixels(ref, src, w*4, w, h, true)
 		got := make([]byte, w*h*3/2)
-		BGRAParaI420(got, src, w*4, w, h)
+		if err := BGRAParaI420(got, src, w*4, w, h); err != nil {
+			t.Fatal(err)
+		}
 		if !bytes.Equal(ref.Buf, got) {
 			t.Fatalf("%dx%d: saida em C difere da referencia em Go", w, h)
 		}
@@ -36,7 +38,9 @@ func TestStrideMaiorQueALargura(t *testing.T) {
 	ref := imagem.NovoI420(w, h)
 	imagem.ConverterPixels(ref, src, stride, w, h, true)
 	got := make([]byte, w*h*3/2)
-	BGRAParaI420(got, src, stride, w, h)
+	if err := BGRAParaI420(got, src, stride, w, h); err != nil {
+		t.Fatal(err)
+	}
 	if !bytes.Equal(ref.Buf, got) {
 		t.Fatal("difere com stride maior que a largura")
 	}
@@ -47,7 +51,7 @@ func BenchmarkC1080p(b *testing.B) {
 	dst := make([]byte, 1920*1080*3/2)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		BGRAParaI420(dst, src, 1920*4, 1920, 1080)
+		_ = BGRAParaI420(dst, src, 1920*4, 1920, 1080)
 	}
 }
 
@@ -57,5 +61,24 @@ func BenchmarkGo1080p(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		imagem.ConverterPixels(dst, src, 1920*4, 1920, 1080, true)
+	}
+}
+
+func TestRecusaStrideEBuffersInvalidos(t *testing.T) {
+	w, h := 64, 32
+	dst := make([]byte, w*h*3/2)
+	src := make([]byte, w*h*4)
+	casos := map[string]func() error{
+		"stride menor que w*4": func() error { return BGRAParaI420(dst, src, w*4-4, w, h) },
+		"stride zero":          func() error { return BGRAParaI420(dst, src, 0, w, h) },
+		"origem curta":         func() error { return BGRAParaI420(dst, src[:len(src)-1], w*4, w, h) },
+		"destino curto":        func() error { return BGRAParaI420(dst[:len(dst)-1], src, w*4, w, h) },
+		"largura impar":        func() error { return BGRAParaI420(dst, src, w*4, w-1, h) },
+		"altura zero":          func() error { return BGRAParaI420(dst, src, w*4, w, 0) },
+	}
+	for nome, f := range casos {
+		if err := f(); err != ErrDimensoes {
+			t.Errorf("%s: esperava ErrDimensoes, veio %v", nome, err)
+		}
 	}
 }

@@ -46,17 +46,25 @@ void bgra_para_i420(const uint8_t *src, int stride, int w, int y0, int y1,
 */
 import "C"
 
-import "unsafe"
+import (
+	"errors"
+	"unsafe"
+)
+
+// ErrDimensoes: dimensoes ou buffers incompativeis (stride menor que w*4, buffer
+// curto, tamanho impar). A conversao em C leria fora do buffer, entao recusa.
+var ErrDimensoes = errors.New("yuv: dimensoes ou buffers invalidos")
 
 // BGRAParaI420 converte src (BGRA, stride em bytes, w x h, ambos pares) para
 // o buffer I420 contiguo dst (Y, U, V). Sem escala: use so quando origem e
-// destino tem a mesma dimensao.
-func BGRAParaI420(dst []byte, src []byte, stride, w, h int) {
-	if w <= 0 || h <= 0 || w%2 != 0 || h%2 != 0 || len(src) < stride*(h-1)+w*4 || len(dst) < w*h*3/2 {
-		panic("yuv: dimensoes ou buffers invalidos")
+// destino tem a mesma dimensao. Recusa (ErrDimensoes) em vez de ler fora do buffer.
+func BGRAParaI420(dst []byte, src []byte, stride, w, h int) error {
+	if w <= 0 || h <= 0 || w%2 != 0 || h%2 != 0 || stride < w*4 || len(src) < stride*(h-1)+w*4 || len(dst) < w*h*3/2 {
+		return ErrDimensoes
 	}
 	yp := (*C.uint8_t)(unsafe.Pointer(&dst[0]))
 	up := (*C.uint8_t)(unsafe.Pointer(&dst[w*h]))
 	vp := (*C.uint8_t)(unsafe.Pointer(&dst[w*h+w*h/4]))
 	C.bgra_para_i420((*C.uint8_t)(unsafe.Pointer(&src[0])), C.int(stride), C.int(w), 0, C.int(h), yp, up, vp)
+	return nil
 }

@@ -1,15 +1,26 @@
 ReiPair Remoto - teste entre dois computadores (E1)
 ====================================================
-Isto e um PROTOTIPO DE TESTE: sem login, sem consentimento, sem instalador.
-Use so entre computadores seus. Quem tiver o codigo da sala e a pagina ve a tela
-do computador do agente e, com -entrada, CONTROLA o mouse e o teclado dele.
-O codigo da sala e a unica protecao: use um codigo longo e aleatorio (24 letras)
-e apague a sala depois (feche o sinal.exe).
+Isto e um PROTOTIPO DE TESTE, sem login e sem instalador. Use so entre
+computadores seus ou com o dono do computador do seu lado.
+Quem tiver o CODIGO DA SALA e a pagina ve a tela do computador do agente. O
+controle de mouse e teclado so liga se o agente foi aberto com -entrada E o dono
+do computador clicar "Sim" na caixa que aparece naquele computador.
+Enquanto houver um tecnico conectado, aparece uma faixa no topo da tela e o
+titulo da janela do agente muda para "SESSAO ATIVA".
+
+O CODIGO DA SALA
+  O agente GERA o codigo sozinho (26 caracteres aleatorios) e o mostra no console
+  quando abre. Nao existe mais codigo padrao. Digite esse codigo na pagina do
+  tecnico (ou abra a pagina com #sala=CODIGO no fim do endereco: o que vem depois
+  do # nunca e enviado ao servidor). Nao publique o codigo; feche o agente quando
+  terminar e o codigo deixa de valer. Cada sala aceita UM agente e UM tecnico: um
+  segundo com o mesmo papel e recusado.
 
 CONTEUDO DESTA PASTA
   agente.exe          roda no computador que sera ACESSADO (um unico arquivo; nao precisa instalar nada)
   sinal.exe           servidor de sinalizacao + pagina do tecnico (roda no SEU computador)
-  iniciar-agente.bat  atalho que pergunta o endereco e o codigo e abre o agente
+  iniciar-agente.bat  atalho que pergunta o endereco e abre o agente
+  licencas\           textos de licenca das bibliotecas ligadas ao agente.exe
 
 Windows 10 ou 11. Na primeira vez o Windows pode mostrar "o Windows protegeu seu
 computador" (o arquivo nao e assinado): clique em "Mais informacoes" e "Executar
@@ -19,37 +30,56 @@ CENARIO 1: dois computadores na MESMA rede (Wi-Fi/cabo da loja)
   No computador A (o seu, que vai operar):
     1) abra o PowerShell na pasta e rode:   .\sinal.exe -endereco 0.0.0.0:8787
     2) descubra o IP do A (ipconfig), por exemplo 192.168.0.20
-    3) no navegador do A abra:   http://192.168.0.20:8787/?auto=1&sala=CODIGO-QUE-VOCE-INVENTOU
   No computador B (o que sera acessado):
-    4) .\agente.exe -sinal ws://192.168.0.20:8787/ws -sala CODIGO-QUE-VOCE-INVENTOU
-       (para poder controlar: acrescente -entrada)
-    5) a tela do B aparece no navegador do A.
+    3) .\agente.exe -sinal ws://192.168.0.20:8787/ws
+       (para poder controlar: acrescente -entrada; o dono de B vai ver a pergunta)
+    4) o agente mostra o CODIGO DA SALA no console. Leia-o.
+  No computador A:
+    5) abra no navegador  http://192.168.0.20:8787/  e digite o codigo
+       (ou  http://192.168.0.20:8787/?auto=1#sala=CODIGO  para conectar direto)
+    6) a tela do B aparece no navegador do A.
+   Ws:// (sem criptografia) so e aceito em rede local; o agente recusa ws:// para
+  enderecos da internet.
 
 CENARIO 2: computadores em redes DIFERENTES (casa x loja, 4G)
-  A sinalizacao precisa ser alcancavel pela internet. Forma de custo zero, sem publicar nada
-  no Cloudflare: tunel temporario do cloudflared (sem conta). No computador A:
-    1) .\sinal.exe -sala-minima 16
+  A sinalizacao precisa ser alcancavel pela internet, SEMPRE por wss://. Forma de
+  custo zero, sem publicar nada no Cloudflare: tunel temporario do cloudflared
+  (sem conta). No computador A:
+    1) .\sinal.exe
     2) em outro terminal:   cloudflared tunnel --url http://localhost:8787
        (ele imprime um endereco https://algo-aleatorio.trycloudflare.com)
-    3) no navegador do A abra:  https://algo-aleatorio.trycloudflare.com/?auto=1&sala=CODIGO-LONGO-ALEATORIO-24
   No computador B:
-    4) .\agente.exe -sinal wss://algo-aleatorio.trycloudflare.com/ws -sala CODIGO-LONGO-ALEATORIO-24 -entrada
+    3) .\agente.exe -sinal wss://algo-aleatorio.trycloudflare.com/ws -entrada
+       e leia o CODIGO DA SALA que ele mostra.
+  No computador A:
+    4) abra  https://algo-aleatorio.trycloudflare.com/  e digite o codigo
+       (ou acrescente ?auto=1#sala=CODIGO ao endereco).
   So a sinalizacao passa pelo tunel; o video e o mouse vao direto entre os dois
   computadores (cifrados), usando o STUN do Google. Sem servidor de retransmissao (TURN,
   etapa E2): se os dois lados estiverem atras de NAT simetrico (comum em 4G de algumas
   operadoras), a conexao pode nao fechar. Isso e dado util: anote a rota que o painel mostra
   ("rota": host, srflx ou relay) e se conectou.
+  Pelo tunel todos chegam ao sinal.exe pelo mesmo IP local, entao o limite de
+  tentativas por IP (30 por minuto) vale para o conjunto.
   Ao terminar, feche o cloudflared e o sinal.exe (o endereco deixa de existir).
 
 O QUE ANOTAR (o painel da pagina mostra tudo)
   - taxa de bits, quadros por segundo, RTT, perda, rota, tempo ate a primeira imagem
-  - se o ponteiro do mouse aparece no video (agora e desenhado pelo agente)
-  - se clique, rolagem e teclado funcionam no B (so com -entrada, caixa "Enviar mouse e teclado" marcada)
+  - se o ponteiro do mouse aparece no video (e desenhado pelo agente)
+  - se clique, rolagem e teclado funcionam no B (so com -entrada, dono clicando "Sim" e a
+    caixa "Enviar mouse e teclado" marcada)
   - a sensacao de atraso e, se puder, filme um cronometro em milissegundos na tela do B
   - o uso de CPU do agente no B (Gerenciador de Tarefas, processo agente.exe) com a tela parada e com video
 
 OPCOES DO AGENTE (agente.exe -h lista todas)
+  -sala CODIGO     usa o seu codigo (16 a 32 letras, numeros ou hifen) em vez de gerar um
   -fps 30          quadros por segundo       -kbps 3000     teto da taxa de bits
-  -entrada         liga mouse e teclado      -monitor N     qual monitor (-1 = principal)
+  -entrada         permite controle (com pergunta ao dono)    -monitor N     qual monitor (-1 = principal)
+  -captura dxgi|gdi|kbinani   (o dxgi cai sozinho para o gdi se faltar)
   -adaptativo=false  desliga a taxa adaptativa      -cursor=false  nao desenha o ponteiro
   O agente imprime a cada 5 s: quadros, kbps, ms por etapa e CPU do processo.
+  Se a resolucao ou o monitor mudar durante a sessao, a captura se recria sozinha.
+
+OPCOES DO SINAL (sinal.exe -h lista todas)
+  -endereco 127.0.0.1:8787   onde escuta (0.0.0.0:8787 para a rede local)
+  -sala-minima 16            tamanho minimo do codigo aceito (nao baixe disso)

@@ -1,12 +1,13 @@
 package protocolo
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
 
 func TestDecodificarMouseLimitaCoordenadas(t *testing.T) {
-	m, err := Decodificar([]byte(`{"t":"mm","x":1.7,"y":-0.3}`))
+	m, err := Decodificar([]byte(`{"v":1,"t":"mm","x":1.7,"y":-0.3}`))
 	if err != nil || m.X != 1 || m.Y != 0 {
 		t.Fatalf("esperava clamp para (1,0), veio %+v err=%v", m, err)
 	}
@@ -14,11 +15,11 @@ func TestDecodificarMouseLimitaCoordenadas(t *testing.T) {
 
 func TestDecodificarRecusaInvalidos(t *testing.T) {
 	casos := map[string]string{
-		"tipo":    `{"t":"formatar"}`,
-		"botao":   `{"t":"md","b":9,"x":0.5,"y":0.5}`,
-		"tecla":   `{"t":"kd","c":"TeclaInventada"}`,
+		"tipo":    `{"v":1,"t":"formatar"}`,
+		"botao":   `{"v":1,"t":"md","b":9,"x":0.5,"y":0.5}`,
+		"tecla":   `{"v":1,"t":"kd","c":"TeclaInventada"}`,
 		"json":    `{t:`,
-		"tamanho": `{"t":"ping","c":"` + strings.Repeat("a", 600) + `"}`,
+		"tamanho": `{"v":1,"t":"ping","c":"` + strings.Repeat("a", 600) + `"}`,
 	}
 	for nome, entrada := range casos {
 		if _, err := Decodificar([]byte(entrada)); err == nil {
@@ -27,68 +28,55 @@ func TestDecodificarRecusaInvalidos(t *testing.T) {
 	}
 }
 
+func TestDecodificarRecusaVersaoDesconhecida(t *testing.T) {
+	for _, s := range []string{
+		`{"t":"mm","x":0.5,"y":0.5}`,       // sem versao
+		`{"v":0,"t":"mm","x":0.5,"y":0.5}`, // zero
+		`{"v":2,"t":"mm","x":0.5,"y":0.5}`, // futura
+		`{"v":-1,"t":"ping"}`,
+	} {
+		if _, err := Decodificar([]byte(s)); !errors.Is(err, ErrVersao) {
+			t.Errorf("%s: esperava ErrVersao, veio %v", s, err)
+		}
+	}
+}
+
 func TestDecodificarAceitaTeclasEPing(t *testing.T) {
-	for _, s := range []string{`{"t":"kd","c":"KeyA"}`, `{"t":"ku","c":"ArrowLeft"}`, `{"t":"ping","ts":123.5}`, `{"t":"wh","dx":0,"dy":100,"dm":0}`} {
+	for _, s := range []string{`{"v":1,"t":"kd","c":"KeyA"}`, `{"v":1,"t":"ku","c":"ArrowLeft"}`, `{"v":1,"t":"ping","ts":123.5}`, `{"v":1,"t":"wh","dx":0,"dy":100,"dm":0}`} {
 		if _, err := Decodificar([]byte(s)); err != nil {
 			t.Errorf("%s: %v", s, err)
 		}
 	}
 }
 
-func TestPixelNaTelaMonitorSecundarioComOrigemNegativa(t *testing.T) {
-	mon := Retangulo{-1920, 0, 0, 1080}
-	x, y := PixelNaTela(0, 0, mon)
-	if x != -1920 || y != 0 {
-		t.Fatalf("canto sup. esq.: %d,%d", x, y)
-	}
-	x, y = PixelNaTela(1, 1, mon)
-	if x != -1 || y != 1079 {
-		t.Fatalf("canto inf. dir.: %d,%d", x, y)
+func TestDecodificarRecusaNumeroInvalido(t *testing.T) {
+	if _, err := Decodificar([]byte(`{"v":1,"t":"wh","dy":1e999}`)); err == nil {
+		t.Error("infinito deveria ser recusado")
 	}
 }
 
-func TestAbsolutoVirtual(t *testing.T) {
-	virt := Retangulo{-1920, 0, 1920, 1080}
-	ax, ay := AbsolutoVirtual(-1920, 0, virt)
-	if ax != 0 || ay != 0 {
-		t.Fatalf("origem virtual deve ser 0,0: %d,%d", ax, ay)
+func TestDecodificarSinal(t *testing.T) {
+	s, err := DecodificarSinal([]byte(`{"v":1,"tipo":"entrar","sala":"abcdefghijklmnop"}`))
+	if err != nil || s.Tipo != SinalEntrar || s.Sala != "abcdefghijklmnop" {
+		t.Fatalf("entrar: %+v %v", s, err)
 	}
-	ax, ay = AbsolutoVirtual(1919, 1079, virt)
-	if ax != 65535 || ay != 65535 {
-		t.Fatalf("extremo deve ser 65535: %d,%d", ax, ay)
+	if _, err := DecodificarSinal([]byte(`{"tipo":"oferta","sdp":"x"}`)); !errors.Is(err, ErrVersao) {
+		t.Errorf("sem versao deveria dar ErrVersao: %v", err)
 	}
-	ax, _ = AbsolutoVirtual(0, 0, virt)
-	if ax < 32700 || ax > 32850 {
-		t.Fatalf("meio fora do esperado: %d", ax)
+	if _, err := DecodificarSinal([]byte(`{"v":9,"tipo":"oferta"}`)); !errors.Is(err, ErrVersao) {
+		t.Errorf("versao futura deveria dar ErrVersao: %v", err)
 	}
-}
-
-func TestNormalizarNoVideoComFaixas(t *testing.T) {
-	_, _, ok := NormalizarNoVideo(500, 10, 1000, 1000, 1920, 1080)
-	if ok {
-		t.Fatal("ponto na faixa preta nao deve ser valido")
+	if _, err := DecodificarSinal([]byte(`nao e json`)); err == nil {
+		t.Error("json invalido deveria falhar")
 	}
-	x, y, ok := NormalizarNoVideo(500, 500, 1000, 1000, 1920, 1080)
-	if !ok || x < 0.499 || x > 0.501 || y < 0.499 || y > 0.501 {
-		t.Fatalf("centro deve ser 0.5,0.5: %v %v %v", x, y, ok)
+	if _, err := DecodificarSinal([]byte(`{"v":1,"tipo":"oferta","sdp":"` + strings.Repeat("a", SinalTamanhoMax) + `"}`)); !errors.Is(err, ErrTamanho) {
+		t.Errorf("tamanho: %v", err)
 	}
 }
 
-func TestRolagemWindows(t *testing.T) {
-	if v := RolagemWindows(100, 0, true); v != -120 {
-		t.Errorf("rolar para baixo 1 clique = -120, veio %d", v)
-	}
-	if v := RolagemWindows(-100, 0, true); v != 120 {
-		t.Errorf("rolar para cima = +120, veio %d", v)
-	}
-	if v := RolagemWindows(100, 0, false); v != 120 {
-		t.Errorf("horizontal direita = +120, veio %d", v)
-	}
-	if v := RolagemWindows(1e9, 0, true); v != -1200 {
-		t.Errorf("limite = -1200, veio %d", v)
-	}
-	if v := RolagemWindows(1, 1, true); v != -40 {
-		t.Errorf("linha = -40, veio %d", v)
+func TestNovoSinalJaNaVersaoAtual(t *testing.T) {
+	if s := NovoSinal(SinalPar); s.V != Versao || s.Tipo != SinalPar {
+		t.Fatalf("%+v", s)
 	}
 }
 
@@ -129,6 +117,12 @@ func TestCodigoSala(t *testing.T) {
 			t.Errorf("%q deveria ser invalido", s)
 		}
 	}
+	if CodigoSalaForte("abcdefghijklmno", SalaMinimaPadrao) { // 15
+		t.Error("15 caracteres nao passa no minimo de 16")
+	}
+	if !CodigoSalaForte("abcdefghijklmnop", SalaMinimaPadrao) {
+		t.Error("16 caracteres deveria passar")
+	}
 }
 
 func TestTipoRepassavel(t *testing.T) {
@@ -137,7 +131,7 @@ func TestTipoRepassavel(t *testing.T) {
 			t.Errorf("%s deveria repassar", s)
 		}
 	}
-	for _, s := range []string{"par", "video", "", "entrada"} {
+	for _, s := range []string{"par", "video", "", "entrada", "entrar", "erro"} {
 		if TipoRepassavel(s) {
 			t.Errorf("%s nao deveria repassar", s)
 		}

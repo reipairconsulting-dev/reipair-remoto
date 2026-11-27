@@ -19,25 +19,63 @@ import (
 
 // Sessao e uma conexao WebRTC com um tecnico: uma trilha de video e o
 // DataChannel "entrada".
+//
+// Entrada (mouse e teclado) so liga depois que o dono do computador responde
+// "Sim" a uma pergunta local (S3) e a flag -entrada foi usada; enquanto houver
+// sessao ha um aviso visivel na tela.
 type Sessao struct {
 	cfg      config
-	bounds   image.Rectangle
+	amb      ambiente
 	pc       *webrtc.PeerConnection
 	track    *webrtc.TrackLocalStaticSample
 	enviarWS func(any)
-	desp     *entrada.Despachante
 
-	cancelar    context.CancelFunc
-	ctx         context.Context
+	ctx      context.Context
+	cancelar context.CancelFunc
+
+	desp        atomic.Pointer[entrada.Despachante] // nil ate o dono autorizar
+	fechada     atomic.Bool
+	pausada     atomic.Bool // Disconnected: so pausa a captura, nao cancela (R2)
 	forcarChave atomic.Bool
 	perda       atomic.Int64 // ultima fracao de perda informada pelo navegador (0 a 255)
-	remotoOk    bool
-	pendentes   []webrtc.ICECandidateInit
-	iniciouCap  sync.Once
-	inicio      time.Time
+
+	remotoOk  bool
+	pendentes []webrtc.ICECandidateInit
+
+	logEntrada *logLimitado
+
+	avisoMu    sync.Mutex // serializa o aviso visivel contra Fechar
+	mu         sync.Mutex // protege capRodando e limites
+	capRodando bool
+	limites    image.Rectangle
+	wg         sync.WaitGroup // goroutine de captura (Fechar espera)
+
+	// Pontos de troca para teste.
+	ciclo    func() error    // uma rodada de captura; padrao cicloCaptura
+	fecharPC func()          // padrao: pc.Close
+	espera   func() *backoff // espera entre rodadas com erro
+	pedirOk  func() bool     // pergunta local; padrao amb.confirmar
 }
 
-func NovaSessao(cfg config, bounds image.Rectangle, geo entrada.Geometria, inj entrada.Injetor, enviarWS func(any)) (*Sessao, error) {
+func novaSessaoBase(cfg config, amb ambiente, enviarWS func(any)) *Sessao {
+	ctx, cancelar := context.WithCancel(context.Background())
+	if amb.aviso == nil {
+		amb.aviso = semAviso{}
+	}
+	s := &Sessao{cfg: cfg, amb: amb, enviarWS: enviarWS, ctx: ctx, cancelar: cancelar,
+		logEntrada: novoLogLimitado(2 * time.Second)}
+	s.ciclo = s.cicloCaptura
+	s.espera = func() *backoff { return novoBackoff(200*time.Millisecond, 10*time.Second) }
+	s.pedirOk = amb.confirmar
+	s.fecharPC = func() {
+		if s.pc != nil {
+			_ = s.pc.Close()
+		}
+	}
+	return s
+}
+
+func NovaSessao(cfg config, amb ambiente, enviarWS func(any)) (*Sessao, error) {
 	me := &webrtc.MediaEngine{}
 	if err := me.RegisterDefaultCodecs(); err != nil {
 		return nil, err
@@ -65,11 +103,8 @@ func NovaSessao(cfg config, bounds image.Rectangle, geo entrada.Geometria, inj e
 		pc.Close()
 		return nil, err
 	}
-	ctx, cancelar := context.WithCancel(context.Background())
-	s := &Sessao{cfg: cfg, bounds: bounds, pc: pc, track: track, enviarWS: enviarWS, ctx: ctx, cancelar: cancelar, inicio: time.Now()}
-	if inj != nil {
-		s.desp = entrada.NovoDespachante(inj, geo)
-	}
+	s := novaSessaoBase(cfg, amb, enviarWS)
+	s.pc, s.track = pc, track
 
 	// Pedidos de quadro-chave do navegador (PLI/FIR).
 	go func() {
@@ -79,12 +114,12 @@ func NovaSessao(cfg config, bounds image.Rectangle, geo entrada.Geometria, inj e
 				return
 			}
 			for _, p := range pkts {
-				switch p.(type) {
+				switch r := p.(type) {
 				case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
 					s.forcarChave.Store(true)
 				case *rtcp.ReceiverReport:
-					for _, r := range p.(*rtcp.ReceiverReport).Reports {
-						s.perda.Store(int64(r.FractionLost))
+					for _, rep := range r.Reports {
+						s.perda.Store(int64(rep.FractionLost))
 					}
 				}
 			}
@@ -96,47 +131,179 @@ func NovaSessao(cfg config, bounds image.Rectangle, geo entrada.Geometria, inj e
 			return
 		}
 		j, _ := json.Marshal(c.ToJSON())
-		s.enviarWS(protocolo.Sinal{Tipo: protocolo.SinalCandidato, Candidato: j})
+		sig := protocolo.NovoSinal(protocolo.SinalCandidato)
+		sig.Candidato = j
+		s.enviarWS(sig)
 	})
 	pc.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
 		log.Printf("conexao: %s", st)
-		switch st {
-		case webrtc.PeerConnectionStateConnected:
-			s.iniciouCap.Do(func() { go s.capturar() })
-		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed, webrtc.PeerConnectionStateDisconnected:
-			s.cancelar()
-		}
+		s.estadoMudou(st)
 	})
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
 		if dc.Label() != protocolo.CanalEntrada {
 			return
 		}
 		log.Printf("DataChannel %q aberto", dc.Label())
+		if d := s.desp.Load(); d != nil {
+			d.Reabrir() // canal novo depois de uma queda
+		}
 		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 			if !msg.IsString {
 				return
 			}
-			m, err := protocolo.Decodificar(msg.Data)
-			if err != nil {
-				log.Printf("entrada recusada: %v", err)
-				return
-			}
-			if m.T == protocolo.Ping {
-				resp, _ := json.Marshal(protocolo.Mensagem{T: protocolo.Pong, TS: m.TS})
-				_ = dc.SendText(string(resp))
-				return
-			}
-			if s.desp != nil {
-				s.desp.Tratar(m)
-			}
+			s.tratarMensagem(msg.Data, func(texto string) { _ = dc.SendText(texto) })
 		})
 		dc.OnClose(func() {
-			if s.desp != nil {
-				s.desp.LiberarTudo()
+			if d := s.desp.Load(); d != nil {
+				d.LiberarTudo()
 			}
 		})
 	})
+
+	s.iniciar()
 	return s, nil
+}
+
+// iniciar mostra o aviso de sessao ativa e, se a entrada foi pedida, pergunta
+// ao dono do computador (sem bloquear a sinalizacao).
+func (s *Sessao) iniciar() {
+	s.amb.aviso.Atualizar(true, false)
+	if s.amb.injetor != nil && s.pedirOk != nil {
+		go s.pedirEntrada()
+	} else {
+		log.Print("entrada desligada (sem -entrada): o tecnico so ve a tela")
+	}
+}
+
+// pedirEntrada faz a pergunta local e, so com "Sim", liga o despachante.
+func (s *Sessao) pedirEntrada() {
+	if !s.pedirOk() {
+		log.Print("dono do computador NAO liberou o controle: o tecnico so ve a tela")
+		return
+	}
+	if s.fechada.Load() {
+		return
+	}
+	s.mu.Lock()
+	b := s.limites
+	s.mu.Unlock()
+	if b.Empty() && s.amb.limites != nil {
+		if lb, err := s.amb.limites(); err == nil {
+			b = lb
+		}
+	}
+	d := entrada.NovoDespachante(s.amb.injetor, s.amb.geometria(b))
+	s.desp.Store(d)
+	if s.fechada.Load() { // a sessao acabou enquanto a caixa estava aberta
+		d.Encerrar()
+		return
+	}
+	s.avisoMu.Lock()
+	if !s.fechada.Load() {
+		s.amb.aviso.Atualizar(true, true)
+	}
+	s.avisoMu.Unlock()
+	log.Print("dono do computador LIBEROU o controle de mouse e teclado")
+}
+
+// tratarMensagem valida e aplica uma mensagem do DataChannel. responder envia
+// texto de volta pelo mesmo canal (pong).
+func (s *Sessao) tratarMensagem(dados []byte, responder func(string)) {
+	m, err := protocolo.Decodificar(dados)
+	if err != nil {
+		s.logEntrada.Printf("entrada recusada: %v", err)
+		return
+	}
+	if m.T == protocolo.Ping {
+		resp, _ := json.Marshal(protocolo.Mensagem{V: protocolo.Versao, T: protocolo.Pong, TS: m.TS})
+		responder(string(resp))
+		return
+	}
+	d := s.desp.Load()
+	if d == nil {
+		s.logEntrada.Printf("entrada ignorada: o dono do computador nao liberou o controle")
+		return
+	}
+	d.Tratar(m)
+}
+
+// estadoMudou reage ao estado da conexao WebRTC (R2, S5):
+//   - Connected: retoma (ou inicia) a captura e volta a aceitar entrada;
+//   - Disconnected: so PAUSA a captura (a conexao pode voltar sozinha) e solta
+//     teclas e botoes; nao cancela nada;
+//   - Failed/Closed: fim da sessao.
+func (s *Sessao) estadoMudou(st webrtc.PeerConnectionState) {
+	switch st {
+	case webrtc.PeerConnectionStateConnected:
+		s.pausada.Store(false)
+		s.forcarChave.Store(true)
+		if d := s.desp.Load(); d != nil {
+			d.Reabrir()
+		}
+		s.iniciarCaptura()
+	case webrtc.PeerConnectionStateDisconnected:
+		s.pausada.Store(true)
+		if d := s.desp.Load(); d != nil {
+			d.LiberarTudo()
+		}
+	case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
+		if d := s.desp.Load(); d != nil {
+			d.LiberarTudo()
+		}
+		go s.Fechar() // fora do callback do pion, para nao travar o Close
+	}
+}
+
+// iniciarCaptura liga a captura se nao houver uma rodando (substitui o antigo
+// sync.Once: depois de um erro ela pode recomecar, ver supervisionar).
+func (s *Sessao) iniciarCaptura() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fechada.Load() || s.capRodando || s.ctx.Err() != nil {
+		return
+	}
+	s.capRodando = true
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.supervisionar()
+		s.mu.Lock()
+		s.capRodando = false
+		s.mu.Unlock()
+	}()
+}
+
+// supervisionar repete a captura enquanto a sessao viver: se uma rodada acaba
+// com erro (encoder, monitor que sumiu, DXGI perdido), espera um tempo
+// crescente e recomeca; a espera volta ao minimo depois de uma rodada longa.
+func (s *Sessao) supervisionar() {
+	bo := s.espera()
+	for s.ctx.Err() == nil {
+		inicio := time.Now()
+		err := s.ciclo()
+		if s.ctx.Err() != nil || err == nil {
+			return
+		}
+		if time.Since(inicio) > 15*time.Second {
+			bo.zerar()
+		}
+		d := bo.proxima()
+		log.Printf("captura: %v (recomecando em %s)", err, d)
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-time.After(d):
+		}
+	}
+}
+
+func (s *Sessao) definirLimites(b image.Rectangle) {
+	s.mu.Lock()
+	s.limites = b
+	s.mu.Unlock()
+	if d := s.desp.Load(); d != nil && s.amb.geometria != nil {
+		d.AtualizarGeometria(s.amb.geometria(b)) // monitor mudou: o mapeamento do mouse acompanha
+	}
 }
 
 func (s *Sessao) TratarOferta(sdp string) error {
@@ -155,7 +322,9 @@ func (s *Sessao) TratarOferta(sdp string) error {
 	if err := s.pc.SetLocalDescription(resp); err != nil {
 		return err
 	}
-	s.enviarWS(protocolo.Sinal{Tipo: protocolo.SinalResposta, SDP: resp.SDP})
+	sig := protocolo.NovoSinal(protocolo.SinalResposta)
+	sig.SDP = resp.SDP
+	s.enviarWS(sig)
 	return nil
 }
 
@@ -173,10 +342,26 @@ func (s *Sessao) AdicionarCandidato(raw json.RawMessage) {
 	}
 }
 
+// Fechar encerra a sessao (idempotente). Ordem (S4): cancela a captura, fecha o
+// PeerConnection PRIMEIRO (nenhuma mensagem nova chega) e so entao solta tudo e
+// encerra o despachante (nenhum evento atrasado reaperta uma tecla). Espera a
+// goroutine de captura terminar e tira o aviso da tela.
 func (s *Sessao) Fechar() {
-	s.cancelar()
-	if s.desp != nil {
-		s.desp.LiberarTudo()
+	if s.fechada.Swap(true) {
+		return
 	}
-	_ = s.pc.Close()
+	s.cancelar()
+	s.fecharPC()
+	if d := s.desp.Load(); d != nil {
+		d.Encerrar()
+	}
+	s.mu.Lock() // garante que um iniciarCaptura em curso ja fez o wg.Add
+	s.mu.Unlock()
+	s.wg.Wait()
+	if d := s.desp.Load(); d != nil { // pedirEntrada pode ter guardado o despachante agora
+		d.Encerrar()
+	}
+	s.avisoMu.Lock()
+	s.amb.aviso.Atualizar(false, false)
+	s.avisoMu.Unlock()
 }

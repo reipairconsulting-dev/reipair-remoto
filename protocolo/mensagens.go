@@ -9,6 +9,12 @@ import (
 	"math"
 )
 
+// Versao e a versao do envelope do protocolo (sinalizacao e DataChannel). Toda
+// mensagem carrega "v"; versao desconhecida e recusada (ErrVersao) para que
+// agente e tecnico de geracoes diferentes nao interpretem campos de forma
+// diferente (A1).
+const Versao = 1
+
 // Tipos de mensagem do DataChannel "entrada".
 const (
 	MouseMover   = "mm" // x, y
@@ -25,6 +31,7 @@ const (
 
 // Mensagem e o formato unico do DataChannel. Campos nao usados ficam zerados.
 type Mensagem struct {
+	V  int     `json:"v"` // versao do envelope (Versao)
 	T  string  `json:"t"`
 	X  float64 `json:"x,omitempty"`  // 0..1 relativo ao monitor capturado
 	Y  float64 `json:"y,omitempty"`  // 0..1
@@ -42,6 +49,7 @@ var (
 	ErrNumero  = errors.New("numero invalido (NaN ou infinito)")
 	ErrBotao   = errors.New("botao de mouse invalido")
 	ErrTecla   = errors.New("tecla desconhecida")
+	ErrVersao  = errors.New("versao do protocolo desconhecida")
 )
 
 // Decodificar le e valida uma mensagem do DataChannel. Coordenadas fora de 0..1
@@ -53,6 +61,9 @@ func Decodificar(dados []byte) (Mensagem, error) {
 	}
 	if err := json.Unmarshal(dados, &m); err != nil {
 		return m, fmt.Errorf("json invalido: %w", err)
+	}
+	if m.V != Versao {
+		return m, ErrVersao
 	}
 	for _, v := range []float64{m.X, m.Y, m.DX, m.DY, m.TS} {
 		if math.IsNaN(v) || math.IsInf(v, 0) {
@@ -82,35 +93,58 @@ func Decodificar(dados []byte) (Mensagem, error) {
 	return m, nil
 }
 
-// Limitar01 restringe v ao intervalo [0, 1].
-func Limitar01(v float64) float64 {
-	if v < 0 {
-		return 0
-	}
-	if v > 1 {
-		return 1
-	}
-	return v
-}
-
 // --- Sinalizacao (WebSocket) ---
 
 // Tipos de mensagem de sinalizacao. O servidor so repassa oferta, resposta e
-// candidato; "par" e gerado pelo proprio servidor.
+// candidato; "par" e "erro" sao gerados pelo proprio servidor e "entrar" e a
+// primeira mensagem de todo cliente (o codigo da sala viaja ali, nunca na URL,
+// para nao cair em log de proxy ou de servidor).
 const (
+	SinalEntrar     = "entrar" // {"v":1,"tipo":"entrar","sala":"CODIGO"}
 	SinalOferta     = "oferta"
 	SinalResposta   = "resposta"
 	SinalCandidato  = "candidato"
-	SinalPar        = "par" // {"tipo":"par","presente":true|false}
+	SinalPar        = "par"  // {"v":1,"tipo":"par","presente":true|false}
+	SinalErro       = "erro" // {"v":1,"tipo":"erro","motivo":"..."}; motivo sempre generico
 	SinalTamanhoMax = 64 * 1024
+
+	// MotivoRecusa e a unica mensagem de recusa: igual para codigo invalido,
+	// papel ocupado e excesso de tentativas, para nao revelar se a sala existe.
+	MotivoRecusa = "entrada recusada"
+
+	// SalaMinimaPadrao e o tamanho minimo do codigo de sala que os servidores
+	// aceitam por padrao (codigo aleatorio de 24 caracteres do agente).
+	SalaMinimaPadrao = 16
 )
 
 // Sinal e o envelope minimo; o conteudo (SDP, candidato ICE) segue opaco.
 type Sinal struct {
+	V         int             `json:"v"`
 	Tipo      string          `json:"tipo"`
+	Sala      string          `json:"sala,omitempty"`
 	SDP       string          `json:"sdp,omitempty"`
 	Candidato json.RawMessage `json:"candidato,omitempty"`
 	Presente  *bool           `json:"presente,omitempty"`
+	Motivo    string          `json:"motivo,omitempty"`
+}
+
+// NovoSinal cria um envelope ja na versao atual.
+func NovoSinal(tipo string) Sinal { return Sinal{V: Versao, Tipo: tipo} }
+
+// DecodificarSinal le um envelope de sinalizacao e recusa tamanho excessivo,
+// JSON invalido e versao desconhecida.
+func DecodificarSinal(dados []byte) (Sinal, error) {
+	var s Sinal
+	if len(dados) > SinalTamanhoMax {
+		return s, ErrTamanho
+	}
+	if err := json.Unmarshal(dados, &s); err != nil {
+		return s, fmt.Errorf("json invalido: %w", err)
+	}
+	if s.V != Versao {
+		return s, ErrVersao
+	}
+	return s, nil
 }
 
 // TipoRepassavel diz se o servidor de sinalizacao pode repassar este tipo.
@@ -134,4 +168,9 @@ func CodigoSalaValido(s string) bool {
 		}
 	}
 	return true
+}
+
+// CodigoSalaForte aceita o codigo valido com pelo menos minimo caracteres.
+func CodigoSalaForte(s string, minimo int) bool {
+	return CodigoSalaValido(s) && len(s) >= minimo
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"runtime"
 	"time"
@@ -14,25 +15,45 @@ import (
 	"github.com/reipair/reipair-remoto/agente/yuv"
 )
 
-// capturar roda enquanto a conexao estiver de pe:
-// captura -> I420 (so se a tela mudou) -> ponteiro -> VP8 -> RTP.
-func (s *Sessao) capturar() {
+const (
+	falhasParaRecriar = 50 // ~5 s de erros seguidos: recria em vez de insistir
+	checagemLimites   = 2 * time.Second
+)
+
+// cicloCaptura e UMA rodada: le os limites atuais do monitor, cria codificador e
+// capturador do tamanho certo e roda
+//
+//	captura -> I420 (so se a tela mudou) -> ponteiro -> VP8 -> RTP
+//
+// ate a sessao acabar (devolve nil) ou algo exigir recomecar (devolve erro; o
+// supervisor espera um tempo crescente e chama de novo). Tudo o que a rodada
+// abriu (capturador com o dispositivo D3D, codificador) e fechado na saida, em
+// qualquer caminho. Mudanca de resolucao ou perda do DXGI chega aqui como
+// errRecriarCaptura: na rodada seguinte os limites sao relidos, o codificador e
+// recriado no novo tamanho e a geometria do mouse e atualizada (R3, R4).
+func (s *Sessao) cicloCaptura() error {
 	runtime.LockOSThread() // DXGI/COM exige a mesma thread do inicio ao fim
 	defer runtime.UnlockOSThread()
 	cfg := s.cfg
-	sw, sh := s.bounds.Dx(), s.bounds.Dy()
+	bounds, err := s.amb.limites()
+	if err != nil {
+		return fmt.Errorf("%w: %v", errRecriarCaptura, err)
+	}
+	sw, sh := bounds.Dx(), bounds.Dy()
+	if sw < 2 || sh < 2 {
+		return fmt.Errorf("%w: monitor com tamanho invalido %v", errRecriarCaptura, bounds)
+	}
+	s.definirLimites(bounds)
 	dw, dh := imagem.DimensoesDestino(sw, sh, cfg.maxLargura)
 	enc, err := vp8.Novo(vp8.Opcoes{Largura: dw, Altura: dh, FPS: cfg.fps, Kbps: cfg.kbps, Threads: cfg.threads,
 		CpuUsed: cfg.cpuUsed, Resiliente: cfg.resiliente, DropFrame: cfg.dropFrame, MaxQ: cfg.maxQ})
 	if err != nil {
-		log.Printf("encoder: %v", err)
-		return
+		return fmt.Errorf("encoder: %w", err)
 	}
 	defer enc.Fechar()
-	cap, err := novaCaptura(cfg.captura, s.bounds, cfg.monitor)
+	cap, err := novaCaptura(cfg.captura, bounds, cfg.monitor)
 	if err != nil {
-		log.Printf("captura: %v", err)
-		return
+		return fmt.Errorf("captura: %w", err)
 	}
 	defer cap.Fechar()
 	quadro := imagem.NovoI420(dw, dh)
@@ -53,9 +74,10 @@ func (s *Sessao) capturar() {
 	ultimoProc := t0.Add(-time.Hour)
 	ultimoEnvio := t0
 	ultimoCodificado := t0
+	ultimaChecagem := t0
 	var estAnt estadoCursor
 	primeira, yuvValido := true, false
-	ociosos := 0
+	ociosos, falhas := 0, 0
 
 	// Contadores da janela de log (5 s) e da janela do controle de taxa (1 s).
 	var nCap, nPul, nEnc, nChave, bytesEnc int
@@ -67,15 +89,32 @@ func (s *Sessao) capturar() {
 	for {
 		select {
 		case <-s.ctx.Done():
-			return
+			return nil
 		default:
+		}
+		// Conexao caida (Disconnected): nao gasta CPU codificando para ninguem; ao
+		// voltar, o estado Connected forca um quadro-chave.
+		if s.pausada.Load() {
+			select {
+			case <-s.ctx.Done():
+				return nil
+			case <-time.After(100 * time.Millisecond):
+			}
+			continue
 		}
 		// Ritmo: no maximo fps quadros por segundo.
 		if d := intervalo - time.Since(ultimoProc); d > 0 {
 			select {
 			case <-s.ctx.Done():
-				return
+				return nil
 			case <-time.After(d):
+			}
+		}
+		// O monitor mudou de tamanho ou posicao? (vale para DXGI e GDI)
+		if time.Since(ultimaChecagem) >= checagemLimites {
+			ultimaChecagem = time.Now()
+			if b2, err := s.amb.limites(); err != nil || b2 != bounds {
+				return fmt.Errorf("%w: o monitor mudou (%v -> %v)", errRecriarCaptura, bounds, b2)
 			}
 		}
 		// Tela parada ha um tempo: espera mais por um quadro novo (o DXGI acorda
@@ -89,12 +128,24 @@ func (s *Sessao) capturar() {
 		a := ultimoProc
 		pix, stride, bgra, mudou, err := cap.Capturar(espera)
 		if err != nil {
-			if !errors.Is(err, errSemQuadro) {
-				log.Printf("captura: %v", err)
-				time.Sleep(100 * time.Millisecond)
+			if errors.Is(err, errSemQuadro) {
+				continue
+			}
+			if errors.Is(err, errRecriarCaptura) {
+				return err
+			}
+			log.Printf("captura: %v", err)
+			if falhas++; falhas >= falhasParaRecriar {
+				return fmt.Errorf("%w: %d falhas seguidas, ultima: %v", errRecriarCaptura, falhas, err)
+			}
+			select {
+			case <-s.ctx.Done():
+				return nil
+			case <-time.After(100 * time.Millisecond):
 			}
 			continue
 		}
+		falhas = 0
 		b := time.Now()
 		nCap++
 		tCap += b.Sub(a)
@@ -119,14 +170,17 @@ func (s *Sessao) capturar() {
 			ociosos++
 		}
 		if mudou || !yuvValido {
-			converter(quadro, pix, stride, sw, sh, bgra)
+			if err := converter(quadro, pix, stride, sw, sh, bgra); err != nil {
+				log.Printf("conversao: %v (quadro descartado)", err)
+				continue
+			}
 			yuvValido = true
 		}
 		estAnt = est
 		desfazer := func() {}
 		if spr != nil && est.Visivel {
-			x := (est.X - s.bounds.Min.X) * dw / sw
-			y := (est.Y - s.bounds.Min.Y) * dh / sh
+			x := (est.X - bounds.Min.X) * dw / sw
+			y := (est.Y - bounds.Min.Y) * dh / sh
 			desfazer = imagem.Sobrepor(quadro, spr, x, y)
 		}
 		c := time.Now()
@@ -139,8 +193,7 @@ func (s *Sessao) capturar() {
 		d := time.Now()
 		tEnc += d.Sub(c)
 		if err != nil {
-			log.Printf("codificacao: %v", err)
-			return
+			return fmt.Errorf("codificacao: %w", err)
 		}
 		if dados == nil {
 			continue
@@ -199,10 +252,15 @@ func (s *Sessao) capturar() {
 
 // converter usa a conversao em C quando nao ha reducao de escala (caso comum)
 // e a versao em Go (com escala por vizinho mais proximo) nos demais casos.
-func converter(dst *imagem.I420, pix []byte, stride, sw, sh int, bgra bool) {
+// Recusa buffers incompativeis (stride menor que a linha, buffer curto) em vez
+// de ler fora da memoria.
+func converter(dst *imagem.I420, pix []byte, stride, sw, sh int, bgra bool) error {
+	if sw <= 0 || sh <= 0 || stride < sw*4 || len(pix) < stride*(sh-1)+sw*4 {
+		return yuv.ErrDimensoes
+	}
 	if bgra && dst.W == sw && dst.H == sh {
-		yuv.BGRAParaI420(dst.Buf, pix, stride, sw, sh)
-		return
+		return yuv.BGRAParaI420(dst.Buf, pix, stride, sw, sh)
 	}
 	imagem.ConverterPixels(dst, pix, stride, sw, sh, bgra)
+	return nil
 }

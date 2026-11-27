@@ -22,24 +22,31 @@ import (
 
 func main() {
 	sinal := flag.String("sinal", "ws://127.0.0.1:8787/ws", "URL WebSocket da sinalizacao")
-	sala := flag.String("sala", "teste-e0", "codigo da sala")
+	sala := flag.String("sala", "", "codigo da sala (o mesmo que o agente mostrou no console)")
 	stun := flag.String("stun", "", "servidor STUN (vazio = so rede local)")
 	duracao := flag.Duration("duracao", 0, "encerra depois deste tempo (0 = ate Ctrl+C)")
 	flag.Parse()
+	if !protocolo.CodigoSalaValido(*sala) {
+		log.Fatal("informe -sala com o codigo que o agente mostrou no console")
+	}
 
 	u, err := url.Parse(*sinal)
 	if err != nil {
 		log.Fatal(err)
 	}
 	q := u.Query()
-	q.Set("sala", *sala)
-	q.Set("papel", "tecnico")
+	q.Set("papel", "tecnico") // o codigo da sala vai na primeira mensagem, nunca na URL
 	u.RawQuery = q.Encode()
 	ws, _, err := websocket.DefaultDialer.Dial(u.String(), nil)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer ws.Close()
+	entrar := protocolo.NovoSinal(protocolo.SinalEntrar)
+	entrar.Sala = *sala
+	if err := ws.WriteJSON(entrar); err != nil {
+		log.Fatal(err)
+	}
 
 	conf := webrtc.Configuration{}
 	if *stun != "" {
@@ -81,7 +88,9 @@ func main() {
 			return
 		}
 		j, _ := json.Marshal(c.ToJSON())
-		_ = ws.WriteJSON(protocolo.Sinal{Tipo: protocolo.SinalCandidato, Candidato: j})
+		sig := protocolo.NovoSinal(protocolo.SinalCandidato)
+		sig.Candidato = j
+		_ = ws.WriteJSON(sig)
 	})
 
 	go func() {
@@ -90,11 +99,13 @@ func main() {
 			if err != nil {
 				return
 			}
-			var s protocolo.Sinal
-			if json.Unmarshal(dados, &s) != nil {
+			s, err := protocolo.DecodificarSinal(dados)
+			if err != nil {
 				continue
 			}
 			switch s.Tipo {
+			case protocolo.SinalErro:
+				log.Fatal("entrada recusada pela sinalizacao")
 			case protocolo.SinalPar:
 				if s.Presente != nil && *s.Presente {
 					of, err := pc.CreateOffer(nil)
@@ -104,7 +115,9 @@ func main() {
 					if err := pc.SetLocalDescription(of); err != nil {
 						log.Fatal(err)
 					}
-					_ = ws.WriteJSON(protocolo.Sinal{Tipo: protocolo.SinalOferta, SDP: of.SDP})
+					oferta := protocolo.NovoSinal(protocolo.SinalOferta)
+					oferta.SDP = of.SDP
+					_ = ws.WriteJSON(oferta)
 				}
 			case protocolo.SinalResposta:
 				_ = pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: s.SDP})

@@ -1,11 +1,13 @@
 // Agente do E0: captura o monitor principal, codifica em VP8 (libvpx via cgo) e
 // envia por WebRTC (pion). Recebe mouse e teclado pelo DataChannel "entrada" e
-// injeta com SendInput. Prototipo descartavel, sem seguranca de producao.
+// injeta com SendInput, mas so com a flag -entrada E depois de o dono do
+// computador responder "Sim" numa caixa local a cada sessao. Prototipo de teste.
 package main
 
 import (
-	"encoding/json"
+	"errors"
 	"flag"
+	"fmt"
 	"image"
 	"log"
 	"net/url"
@@ -41,19 +43,25 @@ type config struct {
 	keepalive  time.Duration
 }
 
+const (
+	pongEspera    = 45 * time.Second // sem pong nem mensagem por isso: sinalizacao morta
+	pingIntervalo = 15 * time.Second
+	escritaPrazo  = 5 * time.Second
+)
+
 func main() {
 	var c config
-	flag.StringVar(&c.sinal, "sinal", "ws://127.0.0.1:8787/ws", "URL WebSocket da sinalizacao")
-	flag.StringVar(&c.sala, "sala", "teste-e0", "codigo da sala (4 a 32: letras, numeros, hifen)")
+	flag.StringVar(&c.sinal, "sinal", "ws://127.0.0.1:8787/ws", "URL WebSocket da sinalizacao (ws:// so na rede local; fora dela use wss://)")
+	flag.StringVar(&c.sala, "sala", "", "codigo da sala (16 a 32: letras, numeros, hifen); vazio = o agente gera um aleatorio e mostra no console")
 	flag.IntVar(&c.fps, "fps", 30, "quadros por segundo alvo")
 	flag.IntVar(&c.kbps, "kbps", 3000, "taxa de bits alvo do VP8 (kbps)")
 	flag.IntVar(&c.maxLargura, "max-largura", 1920, "reduz a captura se a largura passar disso (0 = nativo)")
 	flag.IntVar(&c.monitor, "monitor", -1, "indice do monitor (-1 = principal)")
 	flag.IntVar(&c.cpuUsed, "cpu-used", 8, "velocidade do VP8 (0 a 16; maior = mais rapido e menos qualidade)")
 	flag.IntVar(&c.threads, "threads", 2, "threads do codificador VP8")
-	flag.BoolVar(&c.entrada, "entrada", false, "ATENCAO: liga a injecao de mouse e teclado (SendInput)")
+	flag.BoolVar(&c.entrada, "entrada", false, "permite o controle de mouse e teclado (SendInput); mesmo assim cada sessao pergunta ao dono do computador")
 	flag.StringVar(&c.stun, "stun", "stun:stun.l.google.com:19302", "servidor STUN (vazio = so rede local)")
-	flag.StringVar(&c.captura, "captura", "dxgi", "metodo de captura: dxgi (Desktop Duplication), gdi (BitBlt) ou kbinani")
+	flag.StringVar(&c.captura, "captura", "dxgi", "metodo de captura: dxgi (Desktop Duplication; cai para GDI sozinho se faltar), gdi (BitBlt) ou kbinani")
 	flag.BoolVar(&c.resiliente, "resiliente", false, "modo resiliente a erro da libvpx (menos eficiente; a perda ja e coberta por NACK e PLI)")
 	flag.IntVar(&c.dropFrame, "drop", 0, "limiar de descarte de quadros do controle de taxa (0 = nunca descarta)")
 	flag.IntVar(&c.maxQ, "max-q", 52, "quantizador maximo do VP8 (0 a 63)")
@@ -62,9 +70,19 @@ func main() {
 	flag.DurationVar(&c.keepalive, "keepalive", time.Second, "intervalo do quadro de manutencao com a tela parada")
 	flag.Parse()
 
-	if !protocolo.CodigoSalaValido(c.sala) {
-		log.Fatal("codigo de sala invalido")
+	if c.sala == "" {
+		cod, err := GerarCodigoSala(tamanhoSalaGerada)
+		if err != nil {
+			log.Fatal(err)
+		}
+		c.sala = cod
+	} else if err := ValidarSalaInformada(c.sala); err != nil {
+		log.Fatal(err)
 	}
+	if _, err := ValidarURLSinal(c.sinal); err != nil {
+		log.Fatal(err)
+	}
+	mostrarCodigo(c.sala)
 	entrada.ConfigurarDPI()
 
 	n := screenshot.NumActiveDisplays()
@@ -84,44 +102,80 @@ func main() {
 	if idx >= n {
 		log.Fatalf("monitor %d nao existe (ha %d)", idx, n)
 	}
-	bounds := screenshot.GetDisplayBounds(idx)
 	c.monitor = idx
-	log.Printf("monitor %d de %d: %v | entrada=%v | %d fps | %d kbps", idx, n, bounds, c.entrada, c.fps, c.kbps)
+	log.Printf("monitor %d de %d: %v | entrada=%v | %d fps | %d kbps", idx, n, screenshot.GetDisplayBounds(idx), c.entrada, c.fps, c.kbps)
 
-	var injetor entrada.Injetor
+	amb := ambiente{
+		aviso:     novoAviso(),
+		limites:   func() (image.Rectangle, error) { return limitesDoMonitor(idx) },
+		geometria: geometriaDe,
+	}
 	if c.entrada {
-		injetor = entrada.NovoSendInput()
-		log.Print("INJECAO DE ENTRADA LIGADA: o tecnico controla este computador")
+		amb.injetor = entrada.NovoSendInput()
+		amb.confirmar = confirmarControleLocal
+		log.Print("-entrada ligada: a cada sessao o dono do computador sera perguntado antes de liberar mouse e teclado")
 	}
-	geo := entrada.Geometria{
-		Monitor: protocolo.Retangulo{MinX: bounds.Min.X, MinY: bounds.Min.Y, MaxX: bounds.Max.X, MaxY: bounds.Max.Y},
-		Virtual: entrada.AreaVirtual(),
-	}
-	if geo.Virtual.Largura() == 0 {
-		geo.Virtual = geo.Monitor
-	}
+	amb.aviso.Atualizar(false, false) // titulo "aguardando tecnico"
 
 	sair := make(chan os.Signal, 1)
 	signal.Notify(sair, os.Interrupt)
 	go func() { <-sair; log.Print("encerrando"); os.Exit(0) }()
 
+	bo := novoBackoff(time.Second, 30*time.Second)
 	for {
-		if err := rodar(c, bounds, geo, injetor); err != nil {
-			log.Printf("sinalizacao: %v (nova tentativa em 2 s)", err)
+		inicio := time.Now()
+		err := rodar(c, amb)
+		if time.Since(inicio) > 30*time.Second {
+			bo.zerar() // a conexao durou: a proxima queda recomeca devagar
 		}
-		time.Sleep(2 * time.Second)
+		d := bo.proxima()
+		log.Printf("sinalizacao: %v (nova tentativa em %s)", err, d)
+		time.Sleep(d)
 	}
 }
 
+// mostrarCodigo imprime o codigo da sala no console, so no console: nunca vai
+// para o log (S9). Quem tem o codigo e a pagina ve a tela deste computador.
+func mostrarCodigo(sala string) {
+	fmt.Println()
+	fmt.Println("==============================================================")
+	fmt.Println("  CODIGO DA SALA:  " + sala)
+	fmt.Println("  Digite este codigo na pagina do tecnico (ou abra a pagina com")
+	fmt.Println("  #sala=" + sala + " no fim do endereco).")
+	fmt.Println("  So passe o codigo a quem vai dar o suporte; nao o publique.")
+	fmt.Println("==============================================================")
+	fmt.Println()
+}
+
+func limitesDoMonitor(idx int) (image.Rectangle, error) {
+	if idx < 0 || idx >= screenshot.NumActiveDisplays() {
+		return image.Rectangle{}, fmt.Errorf("monitor %d nao esta ativo", idx)
+	}
+	return screenshot.GetDisplayBounds(idx), nil
+}
+
+func geometriaDe(mon image.Rectangle) entrada.Geometria {
+	g := entrada.Geometria{
+		Monitor: entrada.Retangulo{MinX: mon.Min.X, MinY: mon.Min.Y, MaxX: mon.Max.X, MaxY: mon.Max.Y},
+		Virtual: entrada.AreaVirtual(),
+	}
+	if g.Virtual.Largura() == 0 {
+		g.Virtual = g.Monitor
+	}
+	return g
+}
+
+var errRecusada = errors.New("a sinalizacao recusou a entrada (codigo invalido, sala ocupada por outro agente ou tentativas demais)")
+
 // rodar mantem uma conexao de sinalizacao ate ela cair. Cada oferta recebida
-// inicia uma sessao WebRTC nova (a anterior e encerrada).
-func rodar(c config, bounds image.Rectangle, geo entrada.Geometria, injetor entrada.Injetor) error {
-	u, err := url.Parse(c.sinal)
+// inicia uma sessao WebRTC nova (a anterior e encerrada). O codigo da sala vai
+// na primeira mensagem, nunca na URL.
+func rodar(c config, amb ambiente) error {
+	u, err := ValidarURLSinal(c.sinal)
 	if err != nil {
 		return err
 	}
-	q := u.Query()
-	q.Set("sala", c.sala)
+	q := url.Values{}
 	q.Set("papel", "agente")
 	u.RawQuery = q.Encode()
 	ws, _, err := websocket.DefaultDialer.Dial(u.String(), nil)
@@ -129,7 +183,38 @@ func rodar(c config, bounds image.Rectangle, geo entrada.Geometria, injetor entr
 		return err
 	}
 	defer ws.Close()
-	log.Printf("sinalizacao conectada, sala=%s", c.sala)
+	ws.SetReadLimit(protocolo.SinalTamanhoMax)
+
+	var escrita sync.Mutex
+	enviar := func(v any) {
+		escrita.Lock()
+		defer escrita.Unlock()
+		_ = ws.SetWriteDeadline(time.Now().Add(escritaPrazo))
+		_ = ws.WriteJSON(v)
+	}
+	entrar := protocolo.NovoSinal(protocolo.SinalEntrar)
+	entrar.Sala = c.sala
+	enviar(entrar)
+
+	// Sinalizacao morta (rede caiu sem fechar) e detectada por ping/pong.
+	_ = ws.SetReadDeadline(time.Now().Add(pongEspera))
+	ws.SetPongHandler(func(string) error { return ws.SetReadDeadline(time.Now().Add(pongEspera)) })
+	fim := make(chan struct{})
+	defer close(fim)
+	go func() {
+		t := time.NewTicker(pingIntervalo)
+		defer t.Stop()
+		for {
+			select {
+			case <-fim:
+				return
+			case <-t.C:
+				if ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(escritaPrazo)) != nil {
+					return
+				}
+			}
+		}
+	}()
 
 	var sessao *Sessao
 	defer func() {
@@ -137,24 +222,23 @@ func rodar(c config, bounds image.Rectangle, geo entrada.Geometria, injetor entr
 			sessao.Fechar()
 		}
 	}()
-	var escrita sync.Mutex
-	enviar := func(v any) {
-		escrita.Lock()
-		defer escrita.Unlock()
-		_ = ws.WriteJSON(v)
-	}
+	log.Print("sinalizacao conectada, aguardando o tecnico")
 
 	for {
 		_, dados, err := ws.ReadMessage()
 		if err != nil {
 			return err
 		}
-		var s protocolo.Sinal
-		if json.Unmarshal(dados, &s) != nil {
-			continue
+		_ = ws.SetReadDeadline(time.Now().Add(pongEspera))
+		s, err := protocolo.DecodificarSinal(dados)
+		if err != nil {
+			continue // versao desconhecida ou lixo: ignora
 		}
 		switch s.Tipo {
+		case protocolo.SinalErro:
+			return errRecusada
 		case protocolo.SinalPar:
+			// R1: o servidor so avisa saida de quem era o ocupante atual.
 			if s.Presente != nil && !*s.Presente && sessao != nil {
 				log.Print("tecnico saiu, encerrando sessao")
 				sessao.Fechar()
@@ -163,8 +247,9 @@ func rodar(c config, bounds image.Rectangle, geo entrada.Geometria, injetor entr
 		case protocolo.SinalOferta:
 			if sessao != nil {
 				sessao.Fechar()
+				sessao = nil
 			}
-			sessao, err = NovaSessao(c, bounds, geo, injetor, enviar)
+			sessao, err = NovaSessao(c, amb, enviar)
 			if err != nil {
 				log.Printf("erro ao criar sessao: %v", err)
 				sessao = nil

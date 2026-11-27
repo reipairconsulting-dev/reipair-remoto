@@ -12,7 +12,7 @@ Conferido em 27/11/2026 lendo o arquivo LICENSE de cada modulo no cache do Go (`
 | github.com/kbinani/screenshot | captura simples (modo `-captura kbinani`) e enumeracao de monitores | MIT |
 | github.com/kirides/go-d3d (v1.0.1) | captura DXGI Desktop Duplication (modo padrao) | MIT |
 | golang.org/x/sys (v0.50.0) | SendInput, GDI, tempos de CPU no Windows | BSD-3-Clause |
-| libvpx 1.17.0 (do MSYS2, ligada por cgo) | codificacao VP8 | BSD-3-Clause (arquivo LICENSE nao vem no pacote do MSYS2; texto oficial conferido por [L7] na 2.3.65; **A CONFIRMAR** ao empacotar o binario) |
+| libvpx 1.17.0 (do MSYS2, ligada por cgo) | codificacao VP8 | BSD-3-Clause (texto em `licencas/`, ver a tabela de bibliotecas nativas abaixo) |
 
 ## Dependencias indiretas (Windows)
 
@@ -23,7 +23,6 @@ Conferido em 27/11/2026 lendo o arquivo LICENSE de cada modulo no cache do Go (`
 | github.com/lxn/win | BSD-3-Clause |
 | github.com/wlynxg/anet | BSD-3-Clause |
 | golang.org/x/crypto, golang.org/x/net, golang.org/x/time | BSD-3-Clause |
-| libwinpthread-1.dll (MSYS2, exigida pela libvpx) | MIT/BSD (pacote `winpthreads` do MSYS2; texto exato **A CONFIRMAR** ao empacotar) |
 
 | Modulo (so entra em Linux/macOS; nao esta no binario Windows) | Licenca |
 |---|---|
@@ -39,10 +38,25 @@ Esses tres entram na verificacao automatica porque o gate analisa Windows, Linux
 |---|---|
 | agente/yuv (conversao BGRA para I420 em C) | codigo proprio do repositorio; nao usa libyuv. Compilado com gcc (MinGW-w64 do MSYS2) |
 
+## Bibliotecas nativas ligadas estaticamente ao dist/agente.exe
+
+O agente e compilado com `-extldflags=-static` (MSYS2 UCRT64, gcc 16.2.0). Versoes e licencas conferidas em 27/11/2026 com `pacman -Qi` no MSYS2; os textos estao na pasta `licencas/` do repositorio, que vai junto no `dist/` (`dist/licencas/`). Nenhuma DLL do MSYS2 acompanha o .exe.
+
+| Biblioteca | Pacote MSYS2 | Licenca (SPDX, segundo o pacote) | Textos em licencas/ |
+|---|---|---|---|
+| libvpx | mingw-w64-ucrt-x86_64-libvpx 1.17.0-1 | BSD-3-Clause | libvpx-LICENSE.txt, libvpx-PATENTS.txt |
+| winpthreads | mingw-w64-ucrt-x86_64-winpthreads 14.0.0.r426 (a mesma fonte do libwinpthread) | MIT AND BSD-3-Clause-Clear | winpthreads-COPYING.txt |
+| libgcc | mingw-w64-ucrt-x86_64-libgcc 16.2.0-4 | GPL-3.0-or-later WITH GCC-exception-3.1 (GCC Runtime Library Exception: permite ligar a programas de qualquer licenca) | libgcc-COPYING.RUNTIME.txt, libgcc-COPYING3.txt |
+| mingw-w64-crt | mingw-w64-ucrt-x86_64-crt 14.0.0.r426 (CRT do MinGW-w64: inicializacao e runtime) | ZPL-2.1 (partes em dominio publico e BSD) | mingw-w64-crt-COPYING.txt, mingw-w64-crt-COPYING.MinGW-w64-runtime.txt |
+
+Observacoes:
+- libvpx: o pacote do MSYS2 nao traz o arquivo LICENSE; os textos `libvpx-LICENSE.txt` e `libvpx-PATENTS.txt` vieram do repositorio oficial (tag v1.17.0, https://github.com/webmproject/libvpx) em 27/11/2026.
+- MinGW-w64: o texto do runtime cita cabecalhos e IDLs importados do Wine sob LGPL. Sao so declaracoes usadas na compilacao; nenhum codigo LGPL e ligado ao .exe. Mesmo assim, **revisao juridica antes de distribuir a terceiros** (o teste com o Davi e uso interno).
+- libgcc: so a biblioteca de apoio (libgcc, com a excecao de runtime) e ligada; o compilador (GPL) nao entra no .exe.
+
 ## Verificacao automatica (fitness function 9 da 2.3.65.11)
 
-Pronta no E1: `go run ./scripts/fitness licencas` (e `todas`, que inclui a regra de dominio puro). Le o LICENSE de cada modulo Go que entra no build para Windows, Linux e macOS, classifica pelo texto e falha em GPL/AGPL/LGPL, licenca desconhecida ou modulo que nao esteja neste documento. Roda no CI (`.github/workflows/ci.yml`). As bibliotecas nativas (libvpx, winpthreads) sao conferidas a mao ao empacotar (ver abaixo).
-
-## Bibliotecas nativas do pacote dist/ (conferir ao publicar)
-
-O `dist/agente.exe` e ligado de forma estatica a libvpx 1.17.0 (BSD-3-Clause) e ao winpthreads (MIT/BSD, pacote do MSYS2). Ao distribuir o binario, incluir o texto da licenca da libvpx (arquivo `LICENCA-libvpx.txt` em `dist/`, copiado do codigo-fonte oficial) e do winpthreads. Texto conferido: **A CONFIRMAR** antes de entregar a terceiros (o teste com o Davi e uso interno).
+`go run ./scripts/fitness licencas` (e `todas`, que inclui a regra de dominio puro). Roda no CI, nos dois jobs (Linux e Windows com `CGO_ENABLED=1`):
+- le o LICENSE de cada modulo Go que entra no build para Windows (sem e com cgo), Linux e macOS, classifica pelo texto e falha em GPL/AGPL/LGPL (inclusive o identificador SPDX), Commons Clause, Sleepycat, licenca JSON, licenca desconhecida ou modulo que nao esteja neste documento (comparacao pela celula exata da tabela, nao por trecho de texto);
+- confere a tabela de bibliotecas nativas acima: cada biblioteca obrigatoria tem sua linha, cada texto esta citado, existe em `licencas/` e tem o conteudo esperado;
+- dominio puro: `protocolo`, `agente/taxa` e `agente/imagem` nao importam pacote de fora do repositorio nem `net`, `os`, `os/exec`, `syscall`, `unsafe`, `time`, e nao usam cgo.

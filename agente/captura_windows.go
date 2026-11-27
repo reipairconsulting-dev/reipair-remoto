@@ -52,19 +52,24 @@ type capturaGDI struct {
 
 func novaCapturaGDI(b image.Rectangle) (Capturador, error) {
 	c := &capturaGDI{x: b.Min.X, y: b.Min.Y, w: b.Dx(), h: b.Dy()}
+	// Qualquer falha libera o que ja foi criado (antes vazava DC e bitmap).
+	falha := func(msg string) (Capturador, error) {
+		c.Fechar()
+		return nil, errors.New(msg)
+	}
 	c.hdcTela, _, _ = procGetDC.Call(0)
 	if c.hdcTela == 0 {
-		return nil, errors.New("GetDC falhou")
+		return falha("GetDC falhou")
 	}
 	c.hdcMem, _, _ = procCreateCompatibleDC.Call(c.hdcTela)
 	if c.hdcMem == 0 {
-		return nil, errors.New("CreateCompatibleDC falhou")
+		return falha("CreateCompatibleDC falhou")
 	}
 	hdr := bitmapInfoHeader{Size: uint32(unsafe.Sizeof(bitmapInfoHeader{})), Width: int32(c.w), Height: -int32(c.h), Planes: 1, Bits: 32}
 	var bits unsafe.Pointer
 	c.bmp, _, _ = procCreateDIBSection.Call(c.hdcMem, uintptr(unsafe.Pointer(&hdr)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
 	if c.bmp == 0 || bits == nil {
-		return nil, errors.New("CreateDIBSection falhou")
+		return falha("CreateDIBSection falhou")
 	}
 	c.antigo, _, _ = procSelectObject.Call(c.hdcMem, c.bmp)
 	c.pix = unsafe.Slice((*byte)(bits), c.w*c.h*4)
@@ -79,18 +84,24 @@ func (c *capturaGDI) Capturar(int) ([]byte, int, bool, bool, error) {
 	return c.pix, c.w * 4, true, true, nil
 }
 
+// Fechar devolve o bitmap, o DC de memoria e o DC da tela. Idempotente e seguro
+// em objeto parcialmente criado.
 func (c *capturaGDI) Fechar() {
-	if c.antigo != 0 {
+	if c.antigo != 0 && c.hdcMem != 0 {
 		procSelectObject.Call(c.hdcMem, c.antigo)
 	}
+	c.antigo = 0
 	if c.bmp != 0 {
 		procDeleteObject.Call(c.bmp)
+		c.bmp = 0
 	}
 	if c.hdcMem != 0 {
 		procDeleteDC.Call(c.hdcMem)
+		c.hdcMem = 0
 	}
 	if c.hdcTela != 0 {
 		procReleaseDC.Call(0, c.hdcTela)
+		c.hdcTela = 0
 	}
 	c.pix = nil
 }

@@ -149,10 +149,10 @@ func (s SendInput) Tecla(t protocolo.Tecla, baixo bool) {
 func ConfigurarDPI() { _, _, _ = procSetProcessDPIAware.Call() }
 
 // AreaVirtual devolve o retangulo da area de trabalho virtual (todos os monitores).
-func AreaVirtual() protocolo.Retangulo {
+func AreaVirtual() Retangulo {
 	m := func(i uintptr) int { r, _, _ := procGetSystemMetrics.Call(i); return int(int32(r)) }
 	x, y, w, h := m(76), m(77), m(78), m(79) // SM_X/Y/CX/CYVIRTUALSCREEN
-	return protocolo.Retangulo{MinX: x, MinY: y, MaxX: x + w, MaxY: y + h}
+	return Retangulo{MinX: x, MinY: y, MaxX: x + w, MaxY: y + h}
 }
 
 var _ Injetor = SendInput{}

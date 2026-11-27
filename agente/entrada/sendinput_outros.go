@@ -13,4 +13,4 @@ func (SendInput) BotaoMouse(b int, baixo bool)    {}
 func (SendInput) Rolar(h bool, d int32)           {}
 func (SendInput) Tecla(t protocolo.Tecla, b bool) {}
 func ConfigurarDPI()                              {}
-func AreaVirtual() protocolo.Retangulo            { return protocolo.Retangulo{} }
+func AreaVirtual() Retangulo                      { return Retangulo{} }

@@ -1,7 +1,9 @@
 "use strict";
 // ReiPair Remoto E0 - pagina do tecnico. Conecta na sala, recebe o video do
 // agente e envia mouse/teclado pelo DataChannel "entrada" (coordenadas 0..1).
+// O codigo da sala vai na primeira mensagem do WebSocket, nunca na URL do /ws.
 
+const { normalizarNoVideo, codigoSalaValido, codigoDaUrl, interpretar, envelope } = window.RegrasRemoto;
 const STUN = [{ urls: "stun:stun.l.google.com:19302" }];
 const $ = (id) => document.getElementById(id);
 const el = { sala: $("sala"), conectar: $("conectar"), desconectar: $("desconectar"), estado: $("estado"),
@@ -10,39 +12,44 @@ const el = { sala: $("sala"), conectar: $("conectar"), desconectar: $("desconect
 let ws = null, pc = null, canal = null, timerStats = null, timerPing = null;
 let tConectar = 0, ultimaStats = null, rttCanal = null;
 const teclasBaixas = new Set();
+const botoesBaixos = new Map(); // botao -> pointerId
+let ultimoPonto = { x: 0.5, y: 0.5 };
 const metricas = { kbps: null, fps: null, rttIce: null, rttCanal: null, perda: null, primeiraImagemMs: null, rota: null, largura: null, altura: null, codec: null };
-window.__e0 = { metricas, enviarMsg: (m) => enviar(m), estado: () => el.estado.textContent };
+window.__e0 = { metricas, estado: () => el.estado.textContent };
 
 function mostrarEstado(t) { el.estado.textContent = t; }
 
-// --- Regras puras (paridade com protocolo/coordenadas.go) ---
-function normalizarNoVideo(cx, cy, elemW, elemH, videoW, videoH) {
-  if (!(elemW > 0 && elemH > 0 && videoW > 0 && videoH > 0)) return null;
-  const escala = Math.min(elemW / videoW, elemH / videoH);
-  const cw = videoW * escala, ch = videoH * escala;
-  const ox = (elemW - cw) / 2, oy = (elemH - ch) / 2;
-  const x = (cx - ox) / cw, y = (cy - oy) / ch;
-  if (x < 0 || x > 1 || y < 0 || y > 1) return null;
-  return { x, y };
+// --- Conexao ---
+function enviarWS(obj) {
+  if (ws && ws.readyState === 1) ws.send(envelope(obj));
 }
 
-// --- Conexao ---
 function conectar() {
   const sala = el.sala.value.trim();
-  if (!/^[A-Za-z0-9-]{4,32}$/.test(sala)) { mostrarEstado("codigo de sala invalido (4 a 32: letras, numeros, hifen)"); return; }
+  if (!codigoSalaValido(sala)) { mostrarEstado("digite o codigo da sala mostrado no console do agente"); return; }
   desconectar(true);
   tConectar = performance.now();
   metricas.primeiraImagemMs = null;
   $("s-primeira").textContent = "-";
   el.conectar.disabled = true; el.desconectar.disabled = false;
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  ws = new WebSocket(`${proto}//${location.host}/ws?sala=${encodeURIComponent(sala)}&papel=tecnico`);
-  ws.onopen = () => mostrarEstado("sinalizacao conectada, aguardando agente...");
-  ws.onclose = () => { if (ws) mostrarEstado("sinalizacao encerrada"); };
-  ws.onmessage = async (ev) => {
-    const m = JSON.parse(ev.data);
+  const este = new WebSocket(`${proto}//${location.host}/ws?papel=tecnico`);
+  ws = este;
+  este.onopen = () => {
+    if (ws !== este) return;
+    este.send(envelope({ tipo: "entrar", sala })); // o codigo viaja aqui, fora da URL
+    mostrarEstado("sinalizacao conectada, aguardando agente...");
+  };
+  este.onclose = () => { if (ws === este) { mostrarEstado("sinalizacao encerrada"); el.conectar.disabled = false; } };
+  este.onmessage = async (ev) => {
+    if (ws !== este) return;
+    const m = interpretar(ev.data); // JSON invalido ou versao desconhecida: ignora
+    if (!m) return;
     try {
-      if (m.tipo === "par") {
+      if (m.tipo === "erro") {
+        mostrarEstado("entrada recusada: confira o codigo (ou ja ha um tecnico nesta sala)");
+        desconectar(true);
+      } else if (m.tipo === "par") {
         if (m.presente) await iniciarOferta(); else mostrarEstado("aguardando agente...");
       } else if (m.tipo === "resposta" && pc) {
         await pc.setRemoteDescription({ type: "answer", sdp: m.sdp });
@@ -62,10 +69,11 @@ async function iniciarOferta() {
   canal.onopen = () => { mostrarEstado("conectado"); iniciarPing(); };
   canal.onclose = () => { pararPing(); };
   canal.onmessage = (ev) => {
-    try { const m = JSON.parse(ev.data); if (m.t === "pong") { rttCanal = performance.now() - m.ts; metricas.rttCanal = rttCanal; } } catch (_) {}
+    const m = interpretar(ev.data);
+    if (m && m.t === "pong") { rttCanal = performance.now() - m.ts; metricas.rttCanal = rttCanal; }
   };
   pc.onicecandidate = (ev) => {
-    if (ev.candidate && ws && ws.readyState === 1) ws.send(JSON.stringify({ tipo: "candidato", candidato: ev.candidate.toJSON() }));
+    if (ev.candidate) enviarWS({ tipo: "candidato", candidato: ev.candidate.toJSON() });
   };
   pc.ontrack = (ev) => {
     el.video.srcObject = ev.streams[0] || new MediaStream([ev.track]);
@@ -79,24 +87,35 @@ async function iniciarOferta() {
   };
   const oferta = await pc.createOffer();
   await pc.setLocalDescription(oferta);
-  ws.send(JSON.stringify({ tipo: "oferta", sdp: oferta.sdp }));
+  enviarWS({ tipo: "oferta", sdp: oferta.sdp });
   iniciarStats();
 }
 
 function desconectar(silencioso) {
+  soltarTudo();
   pararPing(); pararStats();
   const w = ws; ws = null; if (w) w.close();
   if (pc) { pc.close(); pc = null; }
-  canal = null; el.video.srcObject = null; teclasBaixas.clear();
+  canal = null; el.video.srcObject = null;
   el.conectar.disabled = false; el.desconectar.disabled = true;
   if (!silencioso) mostrarEstado("desconectado");
 }
 
 // --- Entrada ---
 function enviar(m) {
-  if (canal && canal.readyState === "open") canal.send(JSON.stringify(m));
+  if (canal && canal.readyState === "open") canal.send(envelope(m));
 }
 function entradaAtiva() { return el.enviar.checked && canal && canal.readyState === "open"; }
+
+// Solta teclas e botoes que a pagina ainda considera pressionados. Vale ao
+// desmarcar a caixa, perder o foco, esconder a aba ou desconectar: o computador
+// remoto nunca fica com Shift ou botao do mouse preso (S6).
+function soltarTudo() {
+  for (const c of teclasBaixas) enviar({ t: "ku", c });
+  teclasBaixas.clear();
+  for (const b of botoesBaixos.keys()) enviar({ t: "mu", b, x: ultimoPonto.x, y: ultimoPonto.y });
+  botoesBaixos.clear();
+}
 
 function pontoNoVideo(ev) {
   const r = el.video.getBoundingClientRect();
@@ -107,6 +126,7 @@ let movPendente = null, rafAgendado = false;
 el.tela.addEventListener("pointermove", (ev) => {
   if (!entradaAtiva()) return;
   const p = pontoNoVideo(ev); if (!p) return;
+  ultimoPonto = p;
   movPendente = p;
   if (!rafAgendado) { rafAgendado = true; requestAnimationFrame(() => { rafAgendado = false; if (movPendente) { enviar({ t: "mm", x: movPendente.x, y: movPendente.y }); movPendente = null; } }); }
 });
@@ -115,13 +135,28 @@ el.tela.addEventListener("pointerdown", (ev) => {
   if (!entradaAtiva()) return;
   const p = pontoNoVideo(ev); if (!p) return;
   ev.preventDefault();
+  // Captura o ponteiro: o "soltar" chega mesmo se o mouse sair da area do video.
+  try { el.tela.setPointerCapture(ev.pointerId); } catch (_) { /* ponteiro sintetico */ }
+  ultimoPonto = p;
+  botoesBaixos.set(ev.button, ev.pointerId);
   enviar({ t: "md", b: ev.button, x: p.x, y: p.y });
 });
-el.tela.addEventListener("pointerup", (ev) => {
-  if (!entradaAtiva()) return;
-  const p = pontoNoVideo(ev) || { x: 0.5, y: 0.5 };
+function soltarBotao(ev) {
+  if (!botoesBaixos.has(ev.button)) return;
+  botoesBaixos.delete(ev.button);
+  const p = pontoNoVideo(ev) || ultimoPonto;
+  ultimoPonto = p;
   ev.preventDefault();
   enviar({ t: "mu", b: ev.button, x: p.x, y: p.y });
+}
+el.tela.addEventListener("pointerup", soltarBotao);
+el.tela.addEventListener("pointercancel", () => {
+  for (const b of botoesBaixos.keys()) enviar({ t: "mu", b, x: ultimoPonto.x, y: ultimoPonto.y });
+  botoesBaixos.clear();
+});
+el.tela.addEventListener("lostpointercapture", () => {
+  for (const b of botoesBaixos.keys()) enviar({ t: "mu", b, x: ultimoPonto.x, y: ultimoPonto.y });
+  botoesBaixos.clear();
 });
 el.tela.addEventListener("contextmenu", (ev) => { if (entradaAtiva()) ev.preventDefault(); });
 el.tela.addEventListener("wheel", (ev) => {
@@ -136,15 +171,15 @@ el.tela.addEventListener("keydown", (ev) => {
   enviar({ t: "kd", c: ev.code });
 });
 el.tela.addEventListener("keyup", (ev) => {
-  if (!entradaAtiva()) return;
+  if (!entradaAtiva() && !teclasBaixas.has(ev.code)) return;
   ev.preventDefault();
   teclasBaixas.delete(ev.code);
   enviar({ t: "ku", c: ev.code });
 });
-el.tela.addEventListener("blur", () => {
-  for (const c of teclasBaixas) enviar({ t: "ku", c });
-  teclasBaixas.clear();
-});
+el.tela.addEventListener("blur", soltarTudo);
+window.addEventListener("blur", soltarTudo);
+document.addEventListener("visibilitychange", () => { if (document.hidden) soltarTudo(); });
+el.enviar.addEventListener("change", () => { if (!el.enviar.checked) soltarTudo(); });
 
 function iniciarPing() { pararPing(); timerPing = setInterval(() => enviar({ t: "ping", ts: performance.now() }), 1000); }
 function pararPing() { if (timerPing) { clearInterval(timerPing); timerPing = null; } }
@@ -195,6 +230,6 @@ async function coletarStats() {
 
 el.conectar.addEventListener("click", conectar);
 el.desconectar.addEventListener("click", () => desconectar(false));
-const q = new URLSearchParams(location.search);
-if (q.get("sala")) { el.sala.value = q.get("sala"); }
-if (q.get("auto") === "1") conectar();
+const salaDaUrl = codigoDaUrl(location.hash, location.search);
+if (salaDaUrl) el.sala.value = salaDaUrl;
+if (new URLSearchParams(location.search).get("auto") === "1" && salaDaUrl) conectar();

@@ -4,39 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ReiPair Remoto E0 - medicao</title>
-<style>
-  :root { color-scheme: dark; --fundo:#0f1115; --painel:#171a21; --borda:#2a2f3a; --texto:#e6e8ee; --suave:#9aa3b2; --ok:#4cc38a; --alerta:#e5a93b; }
-  * { box-sizing: border-box; }
-  body { margin:0; background:var(--fundo); color:var(--texto); font:14px/1.4 system-ui, sans-serif; display:flex; flex-direction:column; height:100vh; }
-  header { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; padding:8px 12px; background:var(--painel); border-bottom:1px solid var(--borda); }
-  header input[type=text] { background:#0f1115; color:var(--texto); border:1px solid var(--borda); border-radius:6px; padding:6px 8px; width:12em; }
-  button { background:#2b6cff; color:#fff; border:0; border-radius:6px; padding:7px 14px; cursor:pointer; }
-  button.sec { background:#2a2f3a; }
-  label { color:var(--suave); display:flex; gap:6px; align-items:center; }
-  #estado { color:var(--suave); margin-left:auto; }
-  main { flex:1; display:flex; min-height:0; }
-  #tela { flex:1; min-width:0; background:#000; position:relative; outline:none; }
-  #tela:focus { box-shadow: inset 0 0 0 2px #2b6cff; }
-  #video { width:100%; height:100%; object-fit:contain; display:block; background:#000; }
-  #painel { width:260px; max-width:40vw; background:var(--painel); border-left:1px solid var(--borda); padding:12px; overflow:auto; }
-  #painel h2 { font-size:13px; margin:0 0 8px; color:var(--suave); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
-  #painel dl { margin:0; display:grid; grid-template-columns:1fr auto; gap:6px 10px; }
-  #painel dt { color:var(--suave); }
-  #painel dd { margin:0; font-variant-numeric:tabular-nums; text-align:right; }
-  #aviso { padding:6px 12px; background:#2a2412; color:var(--alerta); font-size:12px; border-bottom:1px solid var(--borda); }
-  @media (max-width: 700px) { main { flex-direction:column; } #painel { width:auto; max-width:none; border-left:0; border-top:1px solid var(--borda); } }
-</style>
+<link rel="stylesheet" href="estilo.css">
 </head>
 <body>
 <header>
   <strong>ReiPair Remoto E0</strong>
-  <label>Sala <input type="text" id="sala" value="teste-e0" maxlength="32" autocomplete="off"></label>
+  <label>Sala <input type="text" id="sala" placeholder="codigo do agente" maxlength="32" autocomplete="off" spellcheck="false"></label>
   <button id="conectar">Conectar</button>
   <button id="desconectar" class="sec" disabled>Desconectar</button>
   <label><input type="checkbox" id="enviarEntrada"> Enviar mouse e teclado</label>
   <span id="estado">desconectado</span>
 </header>
-<div id="aviso">Prototipo de medicao: sem autenticacao e sem consentimento. Use so na rede de teste. Com "Enviar mouse e teclado" ligado, o que voce faz sobre o video controla o computador remoto.</div>
+<div id="aviso">Prototipo de medicao: o unico segredo e o codigo da sala (mostrado no console do agente). O dono do computador precisa autorizar o controle na janela que aparece la. Com "Enviar mouse e teclado" ligado, o que voce faz sobre o video controla o computador remoto.</div>
 <main>
   <div id="tela" tabindex="0"><video id="video" autoplay playsinline muted></video></div>
   <aside id="painel">
@@ -56,6 +35,7 @@
     </dl>
   </aside>
 </main>
+<script src="regras.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

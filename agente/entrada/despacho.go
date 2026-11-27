@@ -22,27 +22,42 @@ type Injetor interface {
 
 // Geometria descreve o monitor capturado e a area de trabalho virtual.
 type Geometria struct {
-	Monitor protocolo.Retangulo
-	Virtual protocolo.Retangulo
+	Monitor Retangulo
+	Virtual Retangulo
 }
 
 // Despachante aplica mensagens validadas no Injetor e lembra o que esta
 // pressionado para poder soltar tudo se o canal cair.
+//
+// Depois de LiberarTudo o despachante fica "fechado": Tratar ignora tudo (um
+// evento que chegue atrasado do DataChannel nao pode apertar tecla de novo
+// depois de soltarmos tudo). Reabrir volta a aceitar (a conexao se recuperou);
+// Encerrar e definitivo (a sessao acabou).
 type Despachante struct {
-	mu     sync.Mutex
-	inj    Injetor
-	geo    Geometria
-	teclas map[string]protocolo.Tecla
-	botoes map[int]bool
+	mu        sync.Mutex
+	inj       Injetor
+	geo       Geometria
+	teclas    map[string]protocolo.Tecla
+	botoes    map[int]bool
+	fechado   bool
+	encerrado bool
 }
 
 func NovoDespachante(inj Injetor, geo Geometria) *Despachante {
 	return &Despachante{inj: inj, geo: geo, teclas: map[string]protocolo.Tecla{}, botoes: map[int]bool{}}
 }
 
+// AtualizarGeometria troca o monitor e a area virtual (mudanca de resolucao ou
+// de monitores durante a sessao). Seguro para chamar de outra goroutine.
+func (d *Despachante) AtualizarGeometria(g Geometria) {
+	d.mu.Lock()
+	d.geo = g
+	d.mu.Unlock()
+}
+
 func (d *Despachante) mover(x, y float64) {
-	px, py := protocolo.PixelNaTela(x, y, d.geo.Monitor)
-	ax, ay := protocolo.AbsolutoVirtual(px, py, d.geo.Virtual)
+	px, py := PixelNaTela(x, y, d.geo.Monitor)
+	ax, ay := AbsolutoVirtual(px, py, d.geo.Virtual)
 	d.inj.MoverAbsoluto(ax, ay)
 }
 
@@ -50,6 +65,9 @@ func (d *Despachante) mover(x, y float64) {
 func (d *Despachante) Tratar(m protocolo.Mensagem) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.fechado {
+		return
+	}
 	switch m.T {
 	case protocolo.MouseMover:
 		d.mover(m.X, m.Y)
@@ -62,10 +80,10 @@ func (d *Despachante) Tratar(m protocolo.Mensagem) {
 		delete(d.botoes, m.B)
 		d.inj.BotaoMouse(m.B, false)
 	case protocolo.Rolagem:
-		if v := protocolo.RolagemWindows(m.DY, m.DM, true); v != 0 {
+		if v := RolagemWindows(m.DY, m.DM, true); v != 0 {
 			d.inj.Rolar(false, v)
 		}
-		if h := protocolo.RolagemWindows(m.DX, m.DM, false); h != 0 {
+		if h := RolagemWindows(m.DX, m.DM, false); h != 0 {
 			d.inj.Rolar(true, h)
 		}
 	case protocolo.TeclaBaixo:
@@ -82,10 +100,34 @@ func (d *Despachante) Tratar(m protocolo.Mensagem) {
 }
 
 // LiberarTudo solta teclas e botoes ainda pressionados (canal fechado, queda de
-// rede). Evita Shift ou botao do mouse "presos" no computador remoto.
+// rede) e passa a ignorar mensagens ate Reabrir. Evita Shift ou botao do mouse
+// "presos" no computador remoto.
 func (d *Despachante) LiberarTudo() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.fechado = true
+	d.soltar()
+}
+
+// Reabrir volta a aceitar mensagens depois de uma queda recuperada. Nao tem
+// efeito depois de Encerrar.
+func (d *Despachante) Reabrir() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.encerrado {
+		d.fechado = false
+	}
+}
+
+// Encerrar solta tudo e nunca mais aceita mensagens (fim da sessao).
+func (d *Despachante) Encerrar() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.fechado, d.encerrado = true, true
+	d.soltar()
+}
+
+func (d *Despachante) soltar() {
 	for code, t := range d.teclas {
 		d.inj.Tecla(t, false)
 		delete(d.teclas, code)

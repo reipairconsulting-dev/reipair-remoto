@@ -1,3 +1,5 @@
 bin/
 *.exe
 *.log
+!dist/LEIAME.txt
+!dist/iniciar-agente.bat

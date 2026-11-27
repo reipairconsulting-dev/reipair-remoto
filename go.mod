@@ -3,20 +3,10 @@ module github.com/reipair/reipair-remoto
 go 1.27.4
 
 require (
-	github.com/gorilla/websocket v1.5.3
-	github.com/kbinani/screenshot v0.0.0-20250624051815-089614a94018
-	github.com/pion/interceptor v0.1.51
-	github.com/pion/rtcp v1.2.20
-	github.com/pion/webrtc/v4 v4.2.29
-	golang.org/x/sys v0.50.0
-)
-
-require (
 	github.com/gen2brain/shm v0.1.1 // indirect
 	github.com/godbus/dbus/v5 v5.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/jezek/xgb v1.1.1 // indirect
-	github.com/kirides/go-d3d v1.0.1 // indirect
 	github.com/lxn/win v0.0.0-20210218163916-a377121e959e // indirect
 	github.com/pion/datachannel v1.6.4 // indirect
 	github.com/pion/dtls/v3 v3.1.16 // indirect
@@ -36,3 +26,17 @@ require (
 	golang.org/x/net v0.50.0 // indirect
 	golang.org/x/time v0.14.0 // indirect
 )
+
+require (
+	github.com/gorilla/websocket v1.5.3
+	github.com/kbinani/screenshot v0.0.0-20250624051815-089614a94018
+	github.com/kirides/go-d3d v1.0.1
+	github.com/pion/interceptor v0.1.51
+	github.com/pion/rtcp v1.2.20
+	github.com/pion/webrtc/v4 v4.2.29
+	github.com/reipair/reipair-remoto/protocolo v0.0.0
+	golang.org/x/sys v0.50.0
+)
+
+// Dominio puro em modulo proprio; o ReiPairSyS o consome por tag (2.3.65.6).
+replace github.com/reipair/reipair-remoto/protocolo => ./protocolo

@@ -1,0 +1,68 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # Regras puras, sem cgo e sem Windows: rapido e barato (Linux).
+  puras:
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: go vet (pacotes sem cgo)
+        run: |
+          go vet ./agente/taxa ./agente/imagem ./agente/entrada ./sinal ./pagina ./scripts/...
+          (cd protocolo && go vet ./...)
+      - name: go test (pacotes sem cgo)
+        run: |
+          go test ./agente/taxa ./agente/imagem ./agente/entrada ./sinal ./scripts/...
+          (cd protocolo && go test ./...)
+      - name: Gate de licencas e dominio puro
+        run: go run ./scripts/fitness todas
+      - name: Teste do Worker de sinalizacao
+        run: node --test sinal-worker/test/sala.test.mjs
+
+  # Pacotes com cgo (libvpx, conversao em C) e Windows (DXGI, SendInput).
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-libvpx
+            mingw-w64-ucrt-x86_64-pkgconf
+      - name: Variaveis de compilacao
+        shell: pwsh
+        run: |
+          $raiz = "${{ steps.msys2.outputs.msys2-location }}\ucrt64"
+          "$raiz\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "CGO_ENABLED=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CC=$raiz\bin\gcc.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "PKG_CONFIG=$raiz\bin\pkgconf.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./...
+      - name: Compila o agente (um unico .exe, ligado de forma estatica)
+        run: go build -trimpath -ldflags "-s -w -extldflags=-static" -o dist/agente.exe ./agente

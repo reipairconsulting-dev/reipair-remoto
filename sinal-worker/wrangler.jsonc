@@ -1,0 +1,13 @@
+{
+  // Worker de sinalizacao do ReiPair Remoto (teste do E1). NAO publicado ainda.
+  // Publicar so com autorizacao: ver LEIAME-teste-dois-pcs.txt, secao "Plano B".
+  "name": "remoto-sinal-teste",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "assets": { "directory": "../pagina", "binding": "ASSETS" },
+  "durable_objects": { "bindings": [{ "name": "SALA", "class_name": "Sala" }] },
+  // Durable Objects no plano gratuito exigem o backend SQLite (new_sqlite_classes).
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Sala"] }],
+  "vars": { "SALA_MIN": "16" }
+}

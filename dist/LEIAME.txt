@@ -1,0 +1,55 @@
+ReiPair Remoto - teste entre dois computadores (E1)
+====================================================
+Isto e um PROTOTIPO DE TESTE: sem login, sem consentimento, sem instalador.
+Use so entre computadores seus. Quem tiver o codigo da sala e a pagina ve a tela
+do computador do agente e, com -entrada, CONTROLA o mouse e o teclado dele.
+O codigo da sala e a unica protecao: use um codigo longo e aleatorio (24 letras)
+e apague a sala depois (feche o sinal.exe).
+
+CONTEUDO DESTA PASTA
+  agente.exe          roda no computador que sera ACESSADO (um unico arquivo; nao precisa instalar nada)
+  sinal.exe           servidor de sinalizacao + pagina do tecnico (roda no SEU computador)
+  iniciar-agente.bat  atalho que pergunta o endereco e o codigo e abre o agente
+
+Windows 10 ou 11. Na primeira vez o Windows pode mostrar "o Windows protegeu seu
+computador" (o arquivo nao e assinado): clique em "Mais informacoes" e "Executar
+assim mesmo". Pode tambem pedir permissao no firewall: permita em rede privada.
+
+CENARIO 1: dois computadores na MESMA rede (Wi-Fi/cabo da loja)
+  No computador A (o seu, que vai operar):
+    1) abra o PowerShell na pasta e rode:   .\sinal.exe -endereco 0.0.0.0:8787
+    2) descubra o IP do A (ipconfig), por exemplo 192.168.0.20
+    3) no navegador do A abra:   http://192.168.0.20:8787/?auto=1&sala=CODIGO-QUE-VOCE-INVENTOU
+  No computador B (o que sera acessado):
+    4) .\agente.exe -sinal ws://192.168.0.20:8787/ws -sala CODIGO-QUE-VOCE-INVENTOU
+       (para poder controlar: acrescente -entrada)
+    5) a tela do B aparece no navegador do A.
+
+CENARIO 2: computadores em redes DIFERENTES (casa x loja, 4G)
+  A sinalizacao precisa ser alcancavel pela internet. Forma de custo zero, sem publicar nada
+  no Cloudflare: tunel temporario do cloudflared (sem conta). No computador A:
+    1) .\sinal.exe -sala-minima 16
+    2) em outro terminal:   cloudflared tunnel --url http://localhost:8787
+       (ele imprime um endereco https://algo-aleatorio.trycloudflare.com)
+    3) no navegador do A abra:  https://algo-aleatorio.trycloudflare.com/?auto=1&sala=CODIGO-LONGO-ALEATORIO-24
+  No computador B:
+    4) .\agente.exe -sinal wss://algo-aleatorio.trycloudflare.com/ws -sala CODIGO-LONGO-ALEATORIO-24 -entrada
+  So a sinalizacao passa pelo tunel; o video e o mouse vao direto entre os dois
+  computadores (cifrados), usando o STUN do Google. Sem servidor de retransmissao (TURN,
+  etapa E2): se os dois lados estiverem atras de NAT simetrico (comum em 4G de algumas
+  operadoras), a conexao pode nao fechar. Isso e dado util: anote a rota que o painel mostra
+  ("rota": host, srflx ou relay) e se conectou.
+  Ao terminar, feche o cloudflared e o sinal.exe (o endereco deixa de existir).
+
+O QUE ANOTAR (o painel da pagina mostra tudo)
+  - taxa de bits, quadros por segundo, RTT, perda, rota, tempo ate a primeira imagem
+  - se o ponteiro do mouse aparece no video (agora e desenhado pelo agente)
+  - se clique, rolagem e teclado funcionam no B (so com -entrada, caixa "Enviar mouse e teclado" marcada)
+  - a sensacao de atraso e, se puder, filme um cronometro em milissegundos na tela do B
+  - o uso de CPU do agente no B (Gerenciador de Tarefas, processo agente.exe) com a tela parada e com video
+
+OPCOES DO AGENTE (agente.exe -h lista todas)
+  -fps 30          quadros por segundo       -kbps 3000     teto da taxa de bits
+  -entrada         liga mouse e teclado      -monitor N     qual monitor (-1 = principal)
+  -adaptativo=false  desliga a taxa adaptativa      -cursor=false  nao desenha o ponteiro
+  O agente imprime a cada 5 s: quadros, kbps, ms por etapa e CPU do processo.

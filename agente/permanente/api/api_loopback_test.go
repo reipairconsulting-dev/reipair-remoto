@@ -28,7 +28,7 @@ func TestIniciarVinculoConfereImpressao(t *testing.T) {
 	var visto VinculoPedido
 	adulterar := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/functions/v1/"+destinos.FuncVinculo || r.Method != http.MethodPost {
+		if r.URL.Path != "/functions/v1/"+destinos.FuncAgente || r.Method != http.MethodPost {
 			http.NotFound(w, r)
 			return
 		}
@@ -64,12 +64,12 @@ func TestInfoConviteVemDoServidor(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "erro": "convite_invalido"})
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "loja_nome": "Loja Real", "loja_cnpj": "12.345.678/0001-90", "apelido": "Balcao"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "loja_nome": "Loja Real", "apelido": "Balcao"})
 	}))
 	defer srv.Close()
 	c := cliente(srv)
 	i, err := c.InfoConvite(context.Background(), "d1", "tok-bom")
-	if err != nil || i.LojaNome != "Loja Real" || i.LojaCNPJ == "" {
+	if err != nil || i.LojaNome != "Loja Real" || i.Apelido != "Balcao" {
 		t.Fatalf("convite: %+v %v", i, err)
 	}
 	var ea *ErroAPI
@@ -116,12 +116,16 @@ func TestSenhaErradaAssinadaM10B6(t *testing.T) {
 	var aceitou bool
 	var hostEsperado string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/functions/v1/" + destinos.FuncDesafio:
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "desafio": base64.RawURLEncoding.EncodeToString(desafio)})
-		case "/functions/v1/" + destinos.FuncSenhaErrada:
-			var p provaPosse
-			_ = json.NewDecoder(r.Body).Decode(&p)
+		if r.URL.Path != "/functions/v1/"+destinos.FuncAgente {
+			http.NotFound(w, r)
+			return
+		}
+		var p provaPosse
+		_ = json.NewDecoder(r.Body).Decode(&p)
+		switch p.Acao {
+		case destinos.AcaoDesafio:
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "desafio": base64.RawURLEncoding.EncodeToString(desafio), "validade_s": 120})
+		case destinos.AcaoSenhaErrada:
 			sig, _ := base64.RawURLEncoding.DecodeString(p.Assinatura)
 			d, _ := base64.RawURLEncoding.DecodeString(p.Desafio)
 			// O servidor usa o SEU host e o relogio dele, nunca o que o cliente diz.

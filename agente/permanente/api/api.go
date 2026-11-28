@@ -2,9 +2,9 @@
 // PUBLICAS do ReiPairSyS (item 7 do "O que falta" da 2.3.65.19). Os endereços
 // vem de `destinos` (lista fixa compilada no binario, B1); nenhum parametro,
 // arquivo ou resposta do servidor muda o host. Os nomes das funcoes e dos
-// campos sao a PROPOSTA do E5 e estao **A CONFIRMAR** com quem escrever as
-// Edge Functions; os campos espelham os parametros das funcoes do banco
-// (`remoto.fn_iniciar_vinculo`, `remoto.fn_registrar_senha_errada`).
+// campos seguem o CONTRATO FECHADO da 2.3.65.23: uma unica Edge Function
+// (destinos.FuncAgente), a acao no campo "acao" do corpo e os nomes de campo do
+// banco (dispositivo_id, token, privacidade_permitida).
 //
 // M10 (2.3.65.19) e B6 (revisao Opus): o agente so pode avisar "senha errada"
 // depois de provar que e o dono da chave: busca um desafio, assina
@@ -77,8 +77,8 @@ func recusarRedirecionamento(*http.Request, []*http.Request) error {
 // Host devolve o host da API (entra na assinatura, B6).
 func (c *Cliente) Host() string { return c.D.HostAPIv() }
 
-func (c *Cliente) postar(ctx context.Context, funcao string, corpo, saida any) error {
-	u, err := c.D.Validar(c.D.APIBase + "/" + funcao)
+func (c *Cliente) postar(ctx context.Context, corpo, saida any) error {
+	u, err := c.D.Validar(c.D.APIBase + "/" + destinos.FuncAgente)
 	if err != nil {
 		return err
 	}
@@ -118,29 +118,29 @@ func (c *Cliente) postar(ctx context.Context, funcao string, corpo, saida any) e
 	return nil
 }
 
-// ---- convite (nome e CNPJ da loja vem do SERVIDOR, B1) ----
+// ---- convite (o nome da loja vem do SERVIDOR, B1; CNPJ nao e exibido nem exigido) ----
 
 // ConviteInfo e o que o servidor diz sobre o convite DEPOIS de validar o
-// token do instalador. O instalador nunca recebe nome nem CNPJ por parametro.
+// token do instalador. O instalador nunca recebe o nome por parametro.
 type ConviteInfo struct {
 	LojaNome string `json:"loja_nome"`
-	LojaCNPJ string `json:"loja_cnpj"`
 	Apelido  string `json:"apelido"`
 }
 
 type pedidoConvite struct {
-	Dispositivo     string `json:"dispositivo"`
-	TokenInstalador string `json:"token_instalador"`
+	Acao            string `json:"acao"`
+	Dispositivo     string `json:"dispositivo_id"`
+	TokenInstalador string `json:"token"`
 }
 
 // InfoConvite valida o token e devolve loja e apelido do dispositivo.
 func (c *Cliente) InfoConvite(ctx context.Context, dispositivoID, tokenInstalador string) (ConviteInfo, error) {
 	var r ConviteInfo
-	if err := c.postar(ctx, destinos.FuncConvite, pedidoConvite{dispositivoID, tokenInstalador}, &r); err != nil {
+	if err := c.postar(ctx, pedidoConvite{destinos.AcaoInfoConvite, dispositivoID, tokenInstalador}, &r); err != nil {
 		return r, err
 	}
-	if r.LojaNome == "" || r.LojaCNPJ == "" {
-		return r, errors.New("a API nao devolveu o nome e o CNPJ da loja")
+	if r.LojaNome == "" {
+		return r, errors.New("a API nao devolveu o nome da loja")
 	}
 	return r, nil
 }
@@ -149,11 +149,12 @@ func (c *Cliente) InfoConvite(ctx context.Context, dispositivoID, tokenInstalado
 
 // VinculoPedido espelha `remoto.fn_iniciar_vinculo`.
 type VinculoPedido struct {
-	Dispositivo              string `json:"dispositivo"`
-	TokenInstalador          string `json:"token_instalador"`
+	Acao                     string `json:"acao"`
+	Dispositivo              string `json:"dispositivo_id"`
+	TokenInstalador          string `json:"token"`
 	ChavePublica             string `json:"chave_publica"`
 	SenhaDefinida            bool   `json:"senha_definida"`
-	PrivacidadePermitidaDono bool   `json:"privacidade_permitida_dono"`
+	PrivacidadePermitidaDono bool   `json:"privacidade_permitida"`
 }
 
 // VinculoResposta traz o codigo de aprovacao (uma vez so) e a impressao digital calculada pelo banco.
@@ -167,7 +168,8 @@ type VinculoResposta struct {
 // algo adulterou a chave no caminho).
 func (c *Cliente) IniciarVinculo(ctx context.Context, p VinculoPedido) (VinculoResposta, error) {
 	var r VinculoResposta
-	if err := c.postar(ctx, destinos.FuncVinculo, p, &r); err != nil {
+	p.Acao = destinos.AcaoIniciarVinculo
+	if err := c.postar(ctx, p, &r); err != nil {
 		return r, err
 	}
 	if r.CodigoAprovacao == "" {
@@ -182,14 +184,16 @@ func (c *Cliente) IniciarVinculo(ctx context.Context, p VinculoPedido) (VinculoR
 // ---- avisos com prova de posse ----
 
 type pedidoDesafio struct {
-	Dispositivo string `json:"dispositivo"`
+	Acao        string `json:"acao"`
+	Dispositivo string `json:"dispositivo_id"`
 	Contexto    string `json:"contexto"`
 }
 type respostaDesafio struct {
-	Desafio string `json:"desafio"` // base64url, 16 a 64 bytes, de uso unico
+	Desafio string `json:"desafio"` // base64url, 32 bytes, de uso unico, validade de 2 min
 }
 type provaPosse struct {
-	Dispositivo string `json:"dispositivo"`
+	Acao        string `json:"acao"`
+	Dispositivo string `json:"dispositivo_id"`
 	Contexto    string `json:"contexto"`
 	Desafio     string `json:"desafio"`
 	Host        string `json:"host"`       // host da API a quem a prova se destina
@@ -197,9 +201,9 @@ type provaPosse struct {
 	Assinatura  string `json:"assinatura"` // base64url da assinatura Ed25519
 }
 
-func (c *Cliente) avisar(ctx context.Context, funcao, contexto, dispositivoID string, ass Assinador) error {
+func (c *Cliente) avisar(ctx context.Context, acao, contexto, dispositivoID string, ass Assinador) error {
 	var d respostaDesafio
-	if err := c.postar(ctx, destinos.FuncDesafio, pedidoDesafio{Dispositivo: dispositivoID, Contexto: contexto}, &d); err != nil {
+	if err := c.postar(ctx, pedidoDesafio{Acao: destinos.AcaoDesafio, Dispositivo: dispositivoID, Contexto: contexto}, &d); err != nil {
 		return fmt.Errorf("pedir desafio: %w", err)
 	}
 	desafio, err := base64.RawURLEncoding.DecodeString(d.Desafio)
@@ -212,24 +216,24 @@ func (c *Cliente) avisar(ctx context.Context, funcao, contexto, dispositivoID st
 	if err != nil {
 		return err
 	}
-	return c.postar(ctx, funcao, provaPosse{
-		Dispositivo: dispositivoID, Contexto: contexto, Desafio: d.Desafio, Host: host, Carimbo: carimbo,
+	return c.postar(ctx, provaPosse{
+		Acao: acao, Dispositivo: dispositivoID, Contexto: contexto, Desafio: d.Desafio, Host: host, Carimbo: carimbo,
 		Assinatura: base64.RawURLEncoding.EncodeToString(sig),
 	}, nil)
 }
 
 // ReportarSenhaErrada avisa o servidor (conta no limite de 5 erros) com prova de posse da chave (M10).
 func (c *Cliente) ReportarSenhaErrada(ctx context.Context, dispositivoID string, ass Assinador) error {
-	return c.avisar(ctx, destinos.FuncSenhaErrada, dispositivo.ContextoSenhaErrada, dispositivoID, ass)
+	return c.avisar(ctx, destinos.AcaoSenhaErrada, dispositivo.ContextoSenhaErrada, dispositivoID, ass)
 }
 
 // ReportarSenhaCorreta zera o contador de erros no servidor, tambem com prova de posse.
 func (c *Cliente) ReportarSenhaCorreta(ctx context.Context, dispositivoID string, ass Assinador) error {
-	return c.avisar(ctx, destinos.FuncSenhaCorreta, dispositivo.ContextoSenhaCerta, dispositivoID, ass)
+	return c.avisar(ctx, destinos.AcaoSenhaCorreta, dispositivo.ContextoSenhaCerta, dispositivoID, ass)
 }
 
 // ReportarRevogado avisa que o dono removeu o acesso NESTE computador (B12):
 // o servidor marca o dispositivo como revogado e para de aceitar sessoes.
 func (c *Cliente) ReportarRevogado(ctx context.Context, dispositivoID string, ass Assinador) error {
-	return c.avisar(ctx, destinos.FuncRevogado, dispositivo.ContextoRevogado, dispositivoID, ass)
+	return c.avisar(ctx, destinos.AcaoRevogado, dispositivo.ContextoRevogado, dispositivoID, ass)
 }

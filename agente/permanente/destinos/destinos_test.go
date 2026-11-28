@@ -4,7 +4,7 @@ import "testing"
 
 func TestProducaoSoAceitaOsHostsFixos(t *testing.T) {
 	d := Producao()
-	boas := []string{d.APIBase + "/reipairsys-remoto-agente-vinculo", d.PresencaURL, d.SinalURL,
+	boas := []string{d.APIBase + "/" + FuncAgente, d.PresencaURL, d.SinalURL,
 		"https://" + HostAPI + "/functions/v1/x?a=1"}
 	for _, b := range boas {
 		if _, err := d.Validar(b); err != nil {

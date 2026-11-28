@@ -25,15 +25,18 @@ const (
 	CaminhoSala = "/ws"
 )
 
-// Funcoes publicas (Edge Functions) que o agente chama. Nomes **A CONFIRMAR**
-// com quem as escrever.
+// FuncAgente e a UNICA Edge Function publica que o agente chama (contrato na
+// 2.3.65.23): reipairsys-remoto-agente. A acao vai no corpo JSON (campo "acao").
+const FuncAgente = "reipairsys-remoto-agente"
+
+// Acoes aceitas por FuncAgente (mesmos nomes da Edge Function).
 const (
-	FuncConvite      = "reipairsys-remoto-agente-convite"
-	FuncVinculo      = "reipairsys-remoto-agente-vinculo"
-	FuncDesafio      = "reipairsys-remoto-agente-desafio"
-	FuncSenhaErrada  = "reipairsys-remoto-agente-senha-errada"
-	FuncSenhaCorreta = "reipairsys-remoto-agente-senha-correta"
-	FuncRevogado     = "reipairsys-remoto-agente-revogado"
+	AcaoInfoConvite    = "info_convite"
+	AcaoIniciarVinculo = "iniciar_vinculo"
+	AcaoDesafio        = "desafio_presenca"
+	AcaoSenhaErrada    = "senha_errada"
+	AcaoSenhaCorreta   = "senha_correta"
+	AcaoRevogado       = "revogado"
 )
 
 // Destinos e o conjunto de enderecos validos neste binario.

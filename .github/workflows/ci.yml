@@ -78,6 +78,8 @@ jobs:
         run: go run ./scripts/fitness todas
       - name: Compila o agente (um unico .exe, ligado de forma estatica)
         run: go build -trimpath -ldflags "-s -w -extldflags=-static" -o dist/agente.exe ./agente
+      - name: Compila o agente de TESTE (tag reipair_teste) FORA de dist/ (nunca vai para o cliente nem para o instalador)
+        run: go build -tags reipair_teste -o bin-teste/agente-teste.exe ./agente
       - name: Compila o servico do acesso permanente (E5, sem cgo)
         run: go build -trimpath -ldflags "-s -w" -o dist/reipair-servico.exe ./cmd/reipair-servico
       - name: Textos de licenca das bibliotecas nativas vao junto no dist

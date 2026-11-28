@@ -34,6 +34,9 @@ func main() {
 	if cmd == "dominio" || cmd == "todas" {
 		falhas += verificarDominioPuro()
 	}
+	if cmd == "tagteste" || cmd == "todas" {
+		falhas += verificarTagTeste()
+	}
 	if falhas > 0 {
 		fmt.Printf("\nFALHOU: %d problema(s)\n", falhas)
 		os.Exit(1)

@@ -1,5 +1,5 @@
 bin/
+bin-teste/
 *.exe
 *.log
-!dist/LEIAME.txt
-!dist/iniciar-agente.bat
+dist/*.zip

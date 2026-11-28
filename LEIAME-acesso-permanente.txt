@@ -27,9 +27,9 @@ Apoio de teste: ferramentas/captura-falsa (substitui o agente.exe), scripts/api-
 COMANDOS DO reipair-servico.exe
 -------------------------------
   executar                  roda como servico (o SCM chama) ou no console (depuracao)
-  configurar -dispositivo ... -token ... [-2fa] [-tela-preta]     (exige token ELEVADO)
+  configurar -dispositivo ... -token-arquivo <caminho> [-2fa] [-tela-preta]     (exige token ELEVADO)
                             passo interativo; a senha SO e digitada no console (sem eco).
-                            NAO existe -api/-presenca/-loja: enderecos fixos no binario (B1); nome e CNPJ vem do servidor
+                            NAO existe -api/-presenca/-loja: enderecos fixos no binario (B1); o nome da loja vem do servidor (CNPJ nao e exibido)
   instalar-servico [-modo-sistema-teste] | desinstalar-servico | iniciar | parar     (administrador)
                             instalar-servico confere dono/ACL da pasta e dos .exe e e idempotente; o padrao e ModoUsuario (B3)
   status [-configurado]     estado local sem segredos (-configurado: so o codigo de saida, usado pelo instalador)
@@ -55,8 +55,9 @@ GERAR O INSTALADOR (nao gerado: o Inno Setup nao esta instalado neste computador
   3. "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" instalador\reipair-remoto.iss
      Saida: instalador\saida\ReiPairRemoto-Instalador.exe
   O instalador e sem assinatura de codigo: o SmartScreen avisa ("Mais informacoes > Executar assim mesmo").
-  Uso (o link enviado ao contato cadastrado leva os parametros):
-     ReiPairRemoto-Instalador.exe /dispositivo=<id> /token=<token> /api=https://... /presenca=wss://... /loja="Loja X"
+  Uso:
+     ReiPairRemoto-Instalador.exe       (sem parametros: uma pagina do assistente pede para COLAR "<id>:<token>" do convite;
+                                         /dispositivo e /token NAO existem; o token vai ao "configurar" por um arquivo temporario lido e APAGADO na hora (-token-arquivo), nao por argv)
   Modo silencioso e RECUSADO de proposito (trava 10 da 2.3.65.9).
 
 ROTEIRO DE TESTE MANUAL (use uma maquina virtual Windows 10 2004+ e Windows 11; conta administradora)
@@ -69,7 +70,7 @@ Preparo
       aceitar o handshake de presenca (A CONFIRMAR), valide T1 a T5 e T7 a T10.
 
 T1  Configurar (console de administrador)
-    reipair-servico-TESTE.exe configurar -dispositivo teste-1 -token tok -2fa -tela-preta   (binario de TESTE + API falsa; ver o fim deste arquivo)
+    reipair-servico-TESTE.exe configurar -dispositivo teste-1 -token-arquivo <caminho> -2fa -tela-preta   (binario de TESTE + API falsa; ver o fim deste arquivo)
     Esperado: texto de consentimento; CONCORDO; senha pedida duas vezes SEM eco; senhas fracas recusadas;
     segredo do autenticador mostrado e codigo confirmado; no fim, CODIGO DE APROVACAO 123456 e a
     impressao digital em blocos de 8. A impressao deve ser igual a que "reipair-servico.exe status" mostra.
@@ -107,17 +108,18 @@ O QUE FICA A CONFIRMAR (e por que)
    lancamento do SYSTEM na sessao do usuario e o acesso a Winlogon so se provam rodando como servico (T6 a T8).
  - Captura DXGI/GDI omitindo a janela da tela preta: a doc diz "nao aparece em outro lugar que nao o monitor",
    mas nao cita Desktop Duplication. Provar em T9.
- - Os nomes dos argumentos do processo de captura (-sessao-permanente, -ticket, -sinal, -entrada, -tela-preta), o
-   formato das mensagens de presenca e os caminhos da API (/remoto/...) sao propostas do E5.
- - Canal local (pipe nomeado) entre o processo de captura e o servico para conferir a senha digitada pelo
-   tecnico (a senha chega ao processo de captura pelo DataChannel; quem guarda o hash e o servico): FALTA (E5b).
+ - O ticket e o sinal NAO vao por argumento (B5): chegam ao processo de captura pelo canal local (pipe nomeado com ACL
+   e PID do filho). Argumento de linha de comando so leva o que nao e segredo nem endereco (-entrada, -tela-preta etc.).
+ - O formato das mensagens de presenca e os caminhos da API (/remoto/...) sao propostas do E5.
+ - A senha digitada pelo tecnico chega ao processo de captura pelo DataChannel e e conferida no servico pelo mesmo
+   canal local (quem guarda o hash e o servico); o que falta e so provar o conjunto instalado (T6 a T8).
 
 
 REVISAO OPUS (B1 a B14), O QUE MUDOU
 -----------------------------------
  B1  destinos/: hosts FIXOS no binario (zfnfqcbnxzguforojabq.supabase.co, reipair-remoto-sinal.reipairconsulting.workers.dev;
      o subdominio da conta no workers.dev e A CONFIRMAR ao publicar). Nada de URL por parametro, arquivo ou mensagem.
-     Loopback so com a tag reipair_teste. Nome e CNPJ da loja vem da resposta do servidor (InfoConvite) depois de validar o token.
+     Loopback so com a tag reipair_teste. O nome da loja vem da resposta do servidor (InfoConvite) depois de validar o token.
  B2  seguro/: pasta de dados via SHGetKnownFolderPath, criada com descritor completo (dono Administradores, DACL SY+BA);
      existente com outro dono, ACL frouxa ou ponto de reanalise e RECUSADA; arquivos abertos sem seguir reparse e
      recusados se tiverem hardlink; "configurar" exige token elevado; o servico confere na partida e antes de cada lancamento.
@@ -143,4 +145,5 @@ REVISAO OPUS (B1 a B14), O QUE MUDOU
 TESTE MANUAL DA API FALSA (build de teste)
   go build -tags reipair_teste -o dist\reipair-servico-TESTE.exe ./cmd/reipair-servico
   set REIPAIR_TESTE_BASE=http://127.0.0.1:8788   (e node scripts\api-falsa-vinculo.mjs); o binario normal ignora essa variavel.
-  Este binario TESTE nao vai para o cliente nem para o instalador.
+  Este binario TESTE sai em bin-teste\ (nunca em dist\), nao vai para o cliente nem para o instalador;
+  o gate "go run ./scripts/fitness todas" FALHA se o release ou o .iss usarem a tag reipair_teste.

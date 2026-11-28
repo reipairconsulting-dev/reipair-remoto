@@ -30,7 +30,7 @@ type Terminal interface {
 
 // Vinculador fala com a API (endereco fixo no binario, B1).
 type Vinculador interface {
-	// InfoConvite valida o token do instalador NO SERVIDOR e devolve nome e CNPJ da loja:
+	// InfoConvite valida o token do instalador NO SERVIDOR e devolve o nome da loja:
 	// o texto de consentimento nunca usa nome vindo de parametro do instalador.
 	InfoConvite(ctx context.Context, dispositivoID, token string) (api.ConviteInfo, error)
 	IniciarVinculo(ctx context.Context, p api.VinculoPedido) (api.VinculoResposta, error)
@@ -67,7 +67,7 @@ var (
 
 // Texto mostrado antes de qualquer coisa: linguagem simples, sem jargao.
 func textoConsentimento(c api.ConviteInfo) string {
-	loja := c.LojaNome + " (CNPJ " + c.LojaCNPJ + ")"
+	loja := c.LojaNome
 	return strings.Join([]string{
 		"",
 		"ACESSO PERMANENTE (ReiPair Remoto)",
@@ -96,7 +96,7 @@ func Configurar(ctx context.Context, d Deps, o Opcoes) (res Resultado, err error
 	if _, err := d.Conta.Info(); err == nil {
 		return res, ErrJaConfigurado
 	}
-	// B1: nome e CNPJ vem do SERVIDOR, depois de ele validar o token. Se o token
+	// B1: o nome da loja vem do SERVIDOR, depois de ele validar o token. Se o token
 	// for invalido (ou o servidor, falso), nada e perguntado nem instalado.
 	convite, err := d.API.InfoConvite(ctx, o.DispositivoID, o.TokenInstalador)
 	if err != nil {

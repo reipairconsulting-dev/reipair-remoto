@@ -139,3 +139,54 @@ func TestNativasFalhaQuandoFaltaArquivoOuTextoErrado(t *testing.T) {
 		t.Errorf("faltam linhas das outras bibliotecas: %v", f)
 	}
 }
+
+func TestAvaliarTagTeste(t *testing.T) {
+	bons := map[string]string{
+		"ci.yml":   "run: go test -race -tags reipair_teste ./agente/permanente/...\nrun: go vet -tags reipair_teste ./...\nrun: go build -trimpath -o dist/agente.exe ./agente",
+		"teste.sh": "go build -tags reipair_teste -o bin-teste/agente-teste.exe ./agente",
+		"t.ps1":    `go build -tags reipair_teste -o .\bin-teste\x.exe ./agente`,
+		"a.iss":    `Source: "..\dist\agente.exe"; DestDir: "{app}"`,
+	}
+	for n, c := range bons {
+		if p := avaliarTagTeste(n, c); len(p) != 0 {
+			t.Errorf("%s nao deveria falhar: %v", n, p)
+		}
+	}
+	ruins := map[string]string{
+		"ci.yml":  "run: go build -tags reipair_teste -o dist/agente.exe ./agente",
+		"ci2.yml": "run: go build -tags reipair_teste ./agente",
+		"ci3.yml": `run: go build -tags=reipair_teste -o "dist\reipair-servico.exe" ./cmd/reipair-servico`,
+		"x.iss":   `Source: "..\bin-teste\agente-teste.exe"; DestDir: "{app}"`,
+		"y.iss":   "; compilado com reipair_teste",
+		"ci4.yml": "env:\n  GOFLAGS: -tags=reipair_teste\nrun: go build -o dist/agente.exe ./agente",
+		"s.ps1":   `$env:GOFLAGS = "-tags=reipair_teste"`,
+		"s.sh":    "export GOFLAGS='-tags=reipair_teste -trimpath'",
+		"s2.sh":   "go env -w GOFLAGS=-tags=reipair_teste",
+	}
+	for n, c := range ruins {
+		if p := avaliarTagTeste(n, c); len(p) == 0 {
+			t.Errorf("%s deveria falhar", n)
+		}
+	}
+}
+
+func TestTagTesteNoRepositorioReal(t *testing.T) {
+	for _, a := range []string{"../../.github/workflows/ci.yml", "../../instalador/reipair-remoto.iss"} {
+		b, err := os.ReadFile(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p := avaliarTagTeste(a, strings.ReplaceAll(string(b), "\r\n", "\n")); len(p) != 0 {
+			t.Errorf("%v", p)
+		}
+	}
+}
+
+func TestAmbienteGOFLAGS(t *testing.T) {
+	if avaliarAmbienteGOFLAGS("-tags=reipair_teste") == "" || avaliarAmbienteGOFLAGS("-trimpath -tags=a,reipair_teste") == "" {
+		t.Error("GOFLAGS com a tag deveria falhar")
+	}
+	if avaliarAmbienteGOFLAGS("") != "" || avaliarAmbienteGOFLAGS("-trimpath") != "" {
+		t.Error("GOFLAGS sem a tag nao deveria falhar")
+	}
+}

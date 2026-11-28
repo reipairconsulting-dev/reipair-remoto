@@ -13,5 +13,5 @@ set OPCOES=
 if /i "%ENTRADA%"=="s" set OPCOES=-entrada
 echo.
 echo Iniciando. O CODIGO DA SALA vai aparecer abaixo. Feche esta janela para encerrar o acesso.
-"%~dp0agente.exe" -sinal %SINAL% %OPCOES%
+"%~dp0..bin-testegente-teste.exe" -parear=false -sinal %SINAL% %OPCOES%
 pause

@@ -85,7 +85,7 @@ func montar(t *testing.T) (Deps, *terminalFalso, *apiFalsa, *dispositivo.Reposit
 	a := &conta.Autenticador{Armazem: &conta.ArmazemArquivo{Caminho: filepath.Join(dir, "conta.json")}, Cofre: cofreFalso{},
 		Params: senha.Parametros{MemoriaKiB: 8, Passadas: 1, Faixas: 1, TamSal: 16, TamChave: 32}}
 	tf := &terminalFalso{}
-	ap := &apiFalsa{convite: api.ConviteInfo{LojaNome: "Loja Real do Servidor", LojaCNPJ: "12.345.678/0001-90"}}
+	ap := &apiFalsa{convite: api.ConviteInfo{LojaNome: "Loja Real do Servidor"}}
 	return Deps{Chaves: rep, Conta: a, API: ap, T: tf}, tf, ap, rep
 }
 
@@ -228,8 +228,8 @@ func TestSemDadosDoConvite(t *testing.T) {
 	}
 }
 
-// B1: o nome e o CNPJ mostrados ao dono vem da resposta do servidor.
-func TestConsentimentoUsaNomeECNPJDoServidor(t *testing.T) {
+// B1: o nome mostrado ao dono vem da resposta do servidor; CNPJ nao e exibido.
+func TestConsentimentoUsaNomeDoServidorSemCNPJ(t *testing.T) {
 	d, tf, _, _ := montar(t)
 	tf.linhas = []string{"CONCORDO"}
 	tf.senhas = []string{senhaBoa, senhaBoa}
@@ -237,8 +237,8 @@ func TestConsentimentoUsaNomeECNPJDoServidor(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := tf.saida.String()
-	if !strings.Contains(s, "Loja Real do Servidor") || !strings.Contains(s, "12.345.678/0001-90") {
-		t.Fatalf("o consentimento deveria mostrar nome e CNPJ do servidor: %s", s)
+	if !strings.Contains(s, "Loja Real do Servidor") || strings.Contains(s, "CNPJ") {
+		t.Fatalf("o consentimento deve mostrar o nome do servidor e nenhum CNPJ: %s", s)
 	}
 }
 

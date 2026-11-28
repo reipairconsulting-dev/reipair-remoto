@@ -1,4 +1,8 @@
 ReiPair Remoto - teste entre dois computadores (E1)
+
+AVISO: este roteiro usa o agente de TESTE (agente-teste.exe), gerado com a tag reipair_teste FORA de dist/:
+  go build -tags reipair_teste -o bin-teste/agente-teste.exe ./agente
+O agente.exe de producao (pasta dist) so faz o pareamento: nao tem -sinal, -sala nem -ticket e usa o sinal fixo.
 ====================================================
 Isto e um PROTOTIPO DE TESTE, sem login e sem instalador. Use so entre
 computadores seus ou com o dono do computador do seu lado.

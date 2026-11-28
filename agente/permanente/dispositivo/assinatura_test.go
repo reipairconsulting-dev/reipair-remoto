@@ -140,3 +140,41 @@ func TestImpressaoDTLSAssinadaVetorFixo(t *testing.T) {
 
 // Ed25519 e deterministico (RFC 8032): o navegador deve chegar a esta mesma assinatura.
 const vetorAssinaturaDTLS = "33322c92354df78eb24948de54e33b3eb9b9f6eabd2e7b4e45430de993bab3fb0bed1a5d470838974a90dc13584c1c066797a21d059c3c82c41cbcaf30ce9a09"
+
+// Vetor fixo da prova de posse v2 (contexto senha-errada), o MESMO que a Edge Function
+// reipairsys-remoto-agente confere em scripts/testar-acesso-remoto.ts (WebCrypto Ed25519).
+func TestProvaDePosseVetorFixoParaOServidor(t *testing.T) {
+	semente := make([]byte, 32)
+	for i := range semente {
+		semente[i] = byte(i + 1)
+	}
+	c, err := DaSemente(semente)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		disp = "5f1c0f3e-0000-4000-8000-000000000001"
+		host = "zfnfqcbnxzguforojabq.supabase.co"
+		t0   = int64(1_800_000_000)
+	)
+	desafio := bytes.Repeat([]byte{0xAB}, 32)
+	if got := c.PublicaTexto(); got != "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ" {
+		t.Fatalf("chave publica do vetor mudou: %s", got)
+	}
+	m, err := Mensagem(ContextoSenhaErrada, disp, host, t0, desafio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quer := "reipair-remoto/v2/senha-errada\n" + disp + "\n" + host + "\n1800000000\nq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s"
+	if string(m) != quer {
+		t.Fatalf("mensagem mudou (a Edge remonta igual):\n%q", m)
+	}
+	sig, err := c.Assinar(ContextoSenhaErrada, disp, host, t0, desafio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const querSig = "f0d7545bf580f91d6bea1cf70fdc1c92a5b10a354d915af97597408820858927b2b29ab0116e6aba686f7d74f21487f0f1abe4cfe2f9be08ce1f879e71426905"
+	if hex.EncodeToString(sig) != querSig {
+		t.Fatalf("assinatura deterministica mudou: %x", sig)
+	}
+}

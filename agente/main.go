@@ -29,6 +29,8 @@ type config struct {
 	sinal       string
 	sala        string
 	ticket      string
+	parear      bool                // pareamento (2.3.65.21): cola os dados de conexao, consentimento local, ticket novo por conexao
+	edge        string              // base das Edge Functions (fixa em producao)
 	certificado *webrtc.Certificate // A3: um certificado DTLS por conexao de sinalizacao (so com -ticket)
 	verif       *verificacao        // A1/A2: compromisso e codigo da sessao em curso (so com -ticket)
 	fonte       FonteTicket         // nao nulo quando -ticket: entra no Worker com o ticket rr1
@@ -57,9 +59,7 @@ const (
 
 func main() {
 	var c config
-	flag.StringVar(&c.sinal, "sinal", "ws://127.0.0.1:8787/ws", "URL WebSocket da sinalizacao (ws:// so na rede local; fora dela use wss://)")
-	flag.StringVar(&c.sala, "sala", "", "codigo da sala (16 a 32: letras, numeros, hifen); vazio = o agente gera um aleatorio e mostra no console")
-	flag.StringVar(&c.ticket, "ticket", "", "ticket de sessao rr1 (Worker de sinalizacao; vale 120 s e e de uso unico); no lugar de -sala")
+	registrarFlagsLab(&c) // producao: sinal fixo e so pareamento; -sinal/-sala/-ticket/-parear/-edge so no build de teste
 	flag.IntVar(&c.fps, "fps", 30, "quadros por segundo alvo")
 	flag.IntVar(&c.kbps, "kbps", 3000, "taxa de bits alvo do VP8 (kbps)")
 	flag.IntVar(&c.maxLargura, "max-largura", 1920, "reduz a captura se a largura passar disso (0 = nativo)")
@@ -77,7 +77,24 @@ func main() {
 	flag.DurationVar(&c.keepalive, "keepalive", time.Second, "intervalo do quadro de manutencao com a tela parada")
 	flag.Parse()
 
-	if c.ticket != "" {
+	if !c.parear && c.ticket == "" && c.sala == "" && !construcaoDeTeste {
+		c.parear = true // defesa: em producao nunca cai no laboratorio
+	}
+	if c.parear {
+		if c.ticket != "" || c.sala != "" {
+			log.Fatal("use -parear OU -ticket/-sala")
+		}
+		ctx, cancelar := context.WithTimeout(context.Background(), 10*time.Minute)
+		r, err := Parear(ctx, &clienteEdge{Base: c.edge, HTTP: novoClienteEdgeProducao().HTTP}, interacaoConsole())
+		cancelar()
+		if err != nil {
+			encerrarComMensagem(err)
+		}
+		c.fonte = r.Fonte
+		c.entrada = r.Perfil.Controle // o tecnico pediu controle E o dono concedeu; cada sessao ainda pergunta (S3)
+		fmt.Println()
+		fmt.Println("Permissão registrada. Conectando; aguarde o técnico (uma faixa de aviso aparecerá na tela).")
+	} else if c.ticket != "" {
 		if c.sala != "" {
 			log.Fatal("use -ticket OU -sala, nao os dois")
 		}
@@ -149,6 +166,9 @@ func main() {
 		if errors.Is(err, errTicketEsgotado) {
 			log.Fatalf("encerrado: %v", err) // ticket de uso unico: nao ha o que repetir
 		}
+		if errors.Is(err, errSessaoNegada) || errors.Is(err, errSessaoIndisp) {
+			encerrarComMensagem(err) // sessao encerrada/expirada: nao adianta insistir
+		}
 		if time.Since(inicio) > 30*time.Second {
 			bo.zerar() // a conexao durou: a proxima queda recomeca devagar
 		}
@@ -169,6 +189,14 @@ func mostrarCodigo(sala string) {
 	fmt.Println("  So passe o codigo a quem vai dar o suporte; nao o publique.")
 	fmt.Println("==============================================================")
 	fmt.Println()
+}
+
+// encerrarComMensagem mostra o motivo e segura a janela para o cliente ler (o duplo clique fecha o console ao sair).
+func encerrarComMensagem(err error) {
+	fmt.Println()
+	fmt.Println("Encerrado: " + err.Error())
+	esperarEnter()
+	os.Exit(1)
 }
 
 func limitesDoMonitor(idx int) (image.Rectangle, error) {

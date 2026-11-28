@@ -107,7 +107,7 @@ func (c caminhos) conferirIntegridade() error {
 func cmdConfigurar(args []string) error {
 	fs := flag.NewFlagSet("configurar", flag.ContinueOnError)
 	disp := fs.String("dispositivo", "", "id do dispositivo (do convite)")
-	token := fs.String("token", "", "token do instalador (do convite; nao e a senha)")
+	tokenArquivo := fs.String("token-arquivo", "", "caminho ABSOLUTO de um arquivo com o token do instalador (do convite; nao e a senha); o programa le e APAGA o arquivo na hora. NAO existe -token: argumento e visivel a outros processos")
 	doisFatores := fs.Bool("2fa", false, "o dono quer segundo fator (aplicativo autenticador)")
 	telaPreta := fs.Bool("tela-preta", false, "o dono PERMITE o modo privacidade (so vale se a loja tambem permitir)")
 	if err := fs.Parse(args); err != nil {
@@ -116,6 +116,13 @@ func cmdConfigurar(args []string) error {
 	// B2: so um administrador de verdade configura (cria a pasta com dono Administradores).
 	if !seguro.Elevado() {
 		return seguro.ErrNaoElevado
+	}
+	token := ""
+	if *tokenArquivo != "" { // lido e apagado ANTES de abrir o terminal
+		var errTok error
+		if token, errTok = lerTokenArquivo(*tokenArquivo); errTok != nil {
+			return errTok
+		}
 	}
 	c, err := resolverCaminhos()
 	if err != nil {
@@ -132,12 +139,18 @@ func cmdConfigurar(args []string) error {
 		return err
 	}
 	defer fechar()
+	if token == "" { // uso manual no console, sem -token-arquivo
+		if token, err = t.LerLinha("Token do convite: "); err != nil {
+			return err
+		}
+		token = strings.TrimSpace(token)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 	// Os enderecos sao os FIXOS do binario (B1): nenhum parametro os troca.
 	_, err = instalacao.Configurar(ctx, instalacao.Deps{
 		Chaves: c.repositorio(), Conta: c.autenticador(), API: &api.Cliente{D: destinos.Efetivos()}, T: t,
-	}, instalacao.Opcoes{DispositivoID: *disp, TokenInstalador: *token, DoisFatores: *doisFatores, TelaPreta: *telaPreta})
+	}, instalacao.Opcoes{DispositivoID: *disp, TokenInstalador: token, DoisFatores: *doisFatores, TelaPreta: *telaPreta})
 	if err != nil {
 		return err
 	}

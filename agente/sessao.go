@@ -36,6 +36,7 @@ type Sessao struct {
 	desp        atomic.Pointer[entrada.Despachante] // nil ate o dono autorizar
 	fechada     atomic.Bool
 	pausada     atomic.Bool // Disconnected: so pausa a captura, nao cancela (R2)
+	retido      atomic.Bool // A2: true ate o dono confirmar o codigo de verificacao (video e entrada retidos)
 	forcarChave atomic.Bool
 	perda       atomic.Int64 // ultima fracao de perda informada pelo navegador (0 a 255)
 
@@ -64,6 +65,7 @@ func novaSessaoBase(cfg config, amb ambiente, enviarWS func(any)) *Sessao {
 	}
 	s := &Sessao{cfg: cfg, amb: amb, enviarWS: enviarWS, ctx: ctx, cancelar: cancelar,
 		logEntrada: novoLogLimitado(2 * time.Second)}
+	s.retido.Store(cfg.verif != nil)
 	s.ciclo = s.cicloCaptura
 	s.espera = func() *backoff { return novoBackoff(200*time.Millisecond, 10*time.Second) }
 	s.pedirOk = amb.confirmar
@@ -86,6 +88,9 @@ func NovaSessao(cfg config, amb ambiente, enviarWS func(any)) (*Sessao, error) {
 	}
 	api := webrtc.NewAPI(webrtc.WithMediaEngine(me), webrtc.WithInterceptorRegistry(ir))
 	conf := webrtc.Configuration{}
+	if cfg.certificado != nil { // A3: certificado estavel por conexao de sinalizacao
+		conf.Certificates = []webrtc.Certificate{*cfg.certificado}
+	}
 	if cfg.stun != "" {
 		conf.ICEServers = []webrtc.ICEServer{{URLs: []string{cfg.stun}}}
 	}
@@ -144,6 +149,9 @@ func NovaSessao(cfg config, amb ambiente, enviarWS func(any)) (*Sessao, error) {
 			return
 		}
 		log.Printf("DataChannel %q aberto", dc.Label())
+		if s.cfg.verif != nil {
+			s.aoAbrirCanal(dc) // A1/A2: revela o nonce e pede ao dono que confirme o codigo
+		}
 		if d := s.desp.Load(); d != nil {
 			d.Reabrir() // canal novo depois de uma queda
 		}
@@ -168,6 +176,11 @@ func NovaSessao(cfg config, amb ambiente, enviarWS func(any)) (*Sessao, error) {
 // ao dono do computador (sem bloquear a sinalizacao).
 func (s *Sessao) iniciar() {
 	s.amb.aviso.Atualizar(true, false)
+	if s.cfg.verif != nil {
+		log.Print("aguardando o dono confirmar o codigo de verificacao (video e entrada retidos)")
+		s.vigiarConfirmacao()
+		return
+	}
 	if s.amb.injetor != nil && s.pedirOk != nil {
 		go s.pedirEntrada()
 	} else {
@@ -259,7 +272,7 @@ func (s *Sessao) estadoMudou(st webrtc.PeerConnectionState) {
 func (s *Sessao) iniciarCaptura() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.fechada.Load() || s.capRodando || s.ctx.Err() != nil {
+	if s.fechada.Load() || s.capRodando || s.ctx.Err() != nil || s.retido.Load() {
 		return
 	}
 	s.capRodando = true
@@ -324,6 +337,12 @@ func (s *Sessao) TratarOferta(sdp string) error {
 	}
 	sig := protocolo.NovoSinal(protocolo.SinalResposta)
 	sig.SDP = resp.SDP
+	if v := s.cfg.verif; v != nil { // A1: so o compromisso H(nonce) vai na resposta; o nonce so depois do DTLS
+		if err := v.Responder(resp.SDP); err != nil {
+			return err
+		}
+		sig.Compromisso = v.Compromisso()
+	}
 	s.enviarWS(sig)
 	return nil
 }

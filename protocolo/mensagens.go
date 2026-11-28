@@ -25,7 +25,9 @@ const (
 	TeclaCima    = "ku" // c
 	Ping         = "ping"
 	Pong         = "pong"
-	TamanhoMax   = 512 // bytes por mensagem de entrada
+	SASRevelar   = "sas"      // agente -> tecnico, ja sobre o DTLS: n = nonce do compromisso (A1)
+	Liberado     = "liberado" // agente -> tecnico: o dono confirmou o codigo; video e entrada liberados (A2)
+	TamanhoMax   = 512        // bytes por mensagem de entrada
 	CanalEntrada = "entrada"
 )
 
@@ -41,6 +43,7 @@ type Mensagem struct {
 	DM int     `json:"dm,omitempty"` // deltaMode do navegador: 0 pixel, 1 linha, 2 pagina
 	C  string  `json:"c,omitempty"`  // KeyboardEvent.code
 	TS float64 `json:"ts,omitempty"` // marca de tempo do ping, devolvida no pong
+	N  string  `json:"n,omitempty"`  // nonce (hex) revelado pelo agente na mensagem "sas"
 }
 
 var (
@@ -119,13 +122,15 @@ const (
 
 // Sinal e o envelope minimo; o conteudo (SDP, candidato ICE) segue opaco.
 type Sinal struct {
-	V         int             `json:"v"`
-	Tipo      string          `json:"tipo"`
-	Sala      string          `json:"sala,omitempty"`
-	SDP       string          `json:"sdp,omitempty"`
-	Candidato json.RawMessage `json:"candidato,omitempty"`
-	Presente  *bool           `json:"presente,omitempty"`
-	Motivo    string          `json:"motivo,omitempty"`
+	V           int             `json:"v"`
+	Tipo        string          `json:"tipo"`
+	Sala        string          `json:"sala,omitempty"`   // so no sinal Go de laboratorio
+	Ticket      string          `json:"ticket,omitempty"` // ticket rr1 (Worker de sinalizacao); nunca vai na URL
+	SDP         string          `json:"sdp,omitempty"`
+	Candidato   json.RawMessage `json:"candidato,omitempty"`
+	Presente    *bool           `json:"presente,omitempty"`
+	Motivo      string          `json:"motivo,omitempty"`
+	Compromisso string          `json:"compromisso,omitempty"` // na resposta do agente: H(nonce) (A1)
 }
 
 // NovoSinal cria um envelope ja na versao atual.

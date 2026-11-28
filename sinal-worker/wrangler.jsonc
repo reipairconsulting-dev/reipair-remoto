@@ -1,15 +1,36 @@
 {
-  // Worker de sinalizacao do ReiPair Remoto (teste do E1). NAO publicado ainda.
-  // Publicar so com autorizacao: ver LEIAME-teste-dois-pcs.txt, secao "Plano B".
-  "name": "remoto-sinal-teste",
+  // Worker de sinalizacao do ReiPair Remoto (E2: ticket rr1 no Sec-WebSocket-Protocol, um Durable Object por sessao).
+  // Publicado so pelo GitHub Actions (.github/workflows/deploy-sinal.yml) ao dar push em main com mudanca em sinal-worker/ ou pagina/.
+  "name": "reipair-remoto-sinal",
   "main": "src/index.js",
-  "compatibility_date": "2026-11-01",
+  "compatibility_date": "2026-11-27",
   "workers_dev": true,
-  "assets": { "directory": "../pagina", "binding": "ASSETS" },
+  // A8: a pagina de teste (../pagina) so e servida com MODO_DEV=1; em producao o Worker responde 404 a tudo que nao e /ws.
+  // run_worker_first faz o Worker (e nao o asset) atender toda requisicao, para a CSP e o frame-ancestors valerem na pagina.
+  "assets": { "directory": "../pagina", "binding": "ASSETS", "run_worker_first": true },
   "durable_objects": { "bindings": [{ "name": "SALA", "class_name": "Sala" }] },
   // Durable Objects no plano gratuito exigem o backend SQLite (new_sqlite_classes).
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Sala"] }],
-  // ORIGENS_PERMITIDAS: origens extras (separadas por virgula) que podem abrir a
-  // sinalizacao como "tecnico" num navegador; a propria pagina do Worker ja vale.
-  "vars": { "SALA_MIN": "16", "ORIGENS_PERMITIDAS": "" }
+  "observability": { "enabled": true, "traces": { "enabled": true } },
+
+  // DOMINIO PROPRIO (A5, fica para depois): regras de taxa (WAF) so existem em zona da Cloudflare, nao em workers.dev.
+  // Quando houver o DNS, trocar workers_dev para false e ativar a rota (ex.: remoto-sinal.reipair.com.br):
+  //   "routes": [{ "pattern": "remoto-sinal.reipair.com.br", "custom_domain": true }],
+  // e criar a regra de taxa na zona para /ws (ou usar o binding abaixo).
+
+  // LIMITE DE TAXA DO WORKER (opcional; o codigo so o usa se o binding existir). Doc oficial:
+  // https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/ (wrangler >= 4.36.0; periodo 10 ou 60 s;
+  // contagem por local e aproximada). A doc NAO diz se o binding vale no plano Free: A CONFIRMAR antes de ativar.
+  //   "ratelimits": [{ "name": "LIMITE_ENTRADA", "namespace_id": "4301", "simple": { "limit": 20, "period": 60 } }],
+
+  // SEGREDO do Worker (nunca aqui; gravar com `wrangler secret put REMOTO_TICKET_SECRET`):
+  //   REMOTO_TICKET_SECRET   igual ao das Edge Functions de ticket (minimo 32 caracteres)
+  // O Worker NAO tem chave do banco (A4): o uso unico do ticket e garantido pelo Durable Object da sessao.
+  // VARIAVEIS (nao secretas):
+  //   ORIGENS_PERMITIDAS  origens extras (virgula) que podem abrir a sinalizacao como "tecnico" no navegador;
+  //                       reipairsys.reipair.com.br ja vale por padrao
+  //   MODO_DEV            "1" so em laboratorio (`wrangler deploy --var MODO_DEV:1` local): serve a pagina de teste e aceita
+  //                       localhost, 127.0.0.1 e a propria pagina do Worker como origem
+  //   DURACAO_MAX_MIN     teto da conexao de sinalizacao em minutos (padrao 120)
+  "vars": { "ORIGENS_PERMITIDAS": "", "MODO_DEV": "0", "DURACAO_MAX_MIN": "120" }
 }

@@ -9,13 +9,14 @@
 <body>
 <header>
   <strong>ReiPair Remoto E0</strong>
-  <label>Sala <input type="text" id="sala" placeholder="codigo do agente" maxlength="32" autocomplete="off" spellcheck="false"></label>
+  <label>Ticket <input type="password" id="sala" placeholder="ticket rr1... (ou codigo de sala no laboratorio)" maxlength="1024" autocomplete="off" spellcheck="false"></label>
   <button id="conectar">Conectar</button>
   <button id="desconectar" class="sec" disabled>Desconectar</button>
   <label><input type="checkbox" id="enviarEntrada"> Enviar mouse e teclado</label>
   <span id="estado">desconectado</span>
+  <span id="verificacao" hidden>Codigo de verificacao: <strong id="codigo-verificacao">-</strong> (leia em voz alta ao cliente; ele confirma no computador dele)</span>
 </header>
-<div id="aviso">Prototipo de medicao: o unico segredo e o codigo da sala (mostrado no console do agente). O dono do computador precisa autorizar o controle na janela que aparece la. Com "Enviar mouse e teclado" ligado, o que voce faz sobre o video controla o computador remoto.</div>
+<div id="aviso">Prototipo de medicao: o segredo e o ticket rr1 colado no campo (de uso unico, vale 120 s; no laboratorio com o sinal Go vale o codigo de sala do agente). O dono do computador precisa autorizar o controle na janela que aparece la. Com "Enviar mouse e teclado" ligado, o que voce faz sobre o video controla o computador remoto.</div>
 <main>
   <div id="tela" tabindex="0"><video id="video" autoplay playsinline muted></video></div>
   <aside id="painel">

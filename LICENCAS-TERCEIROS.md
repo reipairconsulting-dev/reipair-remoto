@@ -11,7 +11,10 @@ Conferido em 27/11/2026 lendo o arquivo LICENSE de cada modulo no cache do Go (`
 | github.com/gorilla/websocket (v1.5.3) | WebSocket da sinalizacao (servidor e agente) | BSD-2-Clause |
 | github.com/kbinani/screenshot | captura simples (modo `-captura kbinani`) e enumeracao de monitores | MIT |
 | github.com/kirides/go-d3d (v1.0.1) | captura DXGI Desktop Duplication (modo padrao) | MIT |
-| golang.org/x/sys (v0.50.0) | SendInput, GDI, tempos de CPU no Windows | BSD-3-Clause |
+| golang.org/x/sys (v0.50.0) | SendInput, GDI, tempos de CPU no Windows; DPAPI, ACL, token e CreateProcessAsUser no acesso permanente (E5) | BSD-3-Clause |
+| golang.org/x/text (v0.34.0) | `unicode/norm` (normalizacao NFC da senha do acesso permanente, B13) | BSD-3-Clause |
+| golang.org/x/crypto (v0.48.0) | `argon2` (hash Argon2id da senha do acesso permanente, E5) | BSD-3-Clause |
+| github.com/kardianos/service (v1.3.0) | servico Windows do acesso permanente (E5); LICENSE conferido em 28/11/2026: texto da Zlib ("provided 'as-is'..."), aceita uso comercial e redistribuicao | Zlib |
 | libvpx 1.17.0 (do MSYS2, ligada por cgo) | codificacao VP8 | BSD-3-Clause (texto em `licencas/`, ver a tabela de bibliotecas nativas abaixo) |
 
 ## Dependencias indiretas (Windows)
@@ -22,7 +25,7 @@ Conferido em 27/11/2026 lendo o arquivo LICENSE de cada modulo no cache do Go (`
 | github.com/google/uuid | BSD-3-Clause |
 | github.com/lxn/win | BSD-3-Clause |
 | github.com/wlynxg/anet | BSD-3-Clause |
-| golang.org/x/crypto, golang.org/x/net, golang.org/x/time | BSD-3-Clause |
+| golang.org/x/net, golang.org/x/time | BSD-3-Clause |
 
 | Modulo (so entra em Linux/macOS; nao esta no binario Windows) | Licenca |
 |---|---|

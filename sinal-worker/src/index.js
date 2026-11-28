@@ -1,30 +1,45 @@
-// Sinalizacao do ReiPair Remoto em Cloudflare Workers + Durable Object (E1: versao
-// de TESTE, sem autenticacao; o E2 troca o codigo de sala pelo ticket assinado).
-// Paridade com sinal/hub.go: so repassa oferta, resposta e candidato entre o
-// "agente" e o "tecnico" da mesma sala. Nunca ve video nem entrada (P2P cifrado).
-// Usa a API de hibernacao de WebSocket: sala ociosa nao gasta duracao.
+// Sinalizacao do ReiPair Remoto em Cloudflare Workers + Durable Object (E2: ticket rr1).
+// Um Durable Object por SESSAO (sala = sid). So repassa oferta, resposta e candidato entre o "agente" e o
+// "tecnico" da mesma sessao. Nunca ve video nem entrada (P2P cifrado). Usa a API de hibernacao de WebSocket.
 //
-// O codigo da sala NAO vai na URL (URL cai em log da Cloudflare e de proxy): o
-// cliente abre /ws?papel=agente|tecnico e manda {"v":1,"tipo":"entrar","sala":...}
-// como primeira mensagem. Como o destino so e conhecido depois dessa mensagem,
-// todas as salas moram num unico Durable Object ("hub"), com o par (sala, papel)
-// guardado como anexo de cada WebSocket. E1 de teste: o E2 volta a um objeto por
-// sala quando o ticket assinado trouxer a sala no pedido.
-// Cada papel tem um unico ocupante: um segundo com o mesmo papel e RECUSADO, com
-// uma resposta generica que nao revela se a sala existe.
+// ENTRADA (secao 2.3.65.19/21 do documento mestre):
+//  - URL: /ws?papel=agente|tecnico&sid=<uuid da sessao>. O sid NAO e segredo (identifica o objeto).
+//  - O TICKET rr1 vai no cabecalho Sec-WebSocket-Protocol (A5), nunca na URL: o cliente oferece
+//    "reipair.v1, rr1.<payload>.<assinatura>"; a resposta escolhe so "reipair.v1".
+//  - O WORKER confere o ticket SEM ESTADO (HMAC-SHA256 com REMOTO_TICKET_SECRET, v, aud, exp/iat, papel e
+//    sid da URL) ANTES de tocar no Durable Object: sid sem ticket valido nunca cria objeto.
+//  - O DURABLE OBJECT confere de novo e garante o USO UNICO do jti (A4): guarda o jti no storage ate o exp.
+//    O Worker NAO tem chave do banco. A checagem de revogacao POR CONEXAO (sessao ainda autorizada, tecnico
+//    ainda membro da loja) fica para uma Edge Function intermediaria FUTURA; hoje a janela e a validade do
+//    ticket (120 s), porque so a Edge Function emite o ticket e so depois do aceite.
+//  - Um tecnico e um agente por sessao; loja (lid) e dispositivo (did) dos dois tickets precisam bater.
+//  - Toda recusa responde igual: HTTP 403 "entrada recusada", sem dizer o motivo.
+//
+// IMPRESSAO DTLS (S2/A1/A3): cada lado manda o SDP; o Worker extrai o a=fingerprint (sha-256, formato
+// estrito) e a FIXA para aquela conexao autenticada pelo ticket; troca no meio e recusada. O certificado
+// DTLS e estavel por WebSocket (A3), entao renegociar nao muda a impressao. Quando o par sai, a impressao
+// fixada do que ficou e zerada. A resposta do agente leva o compromisso H(nonce) (A1); o codigo de
+// verificacao e calculado nas pontas (protocolo/sas.go, pagina/regras.js).
+
+import { ehUuid, verificarTicket, TICKET_TOLERANCIA_RELOGIO_SEGUNDOS } from "./dominio/ticket.js";
+import { impressaoDoSdp } from "./dominio/sdp.js";
+import { LimiteTaxa } from "./dominio/limite.js";
+import { SUBPROTOCOLO, ticketDoCabecalho } from "./dominio/subprotocolo.js";
 
 const PAPEIS = ["agente", "tecnico"];
 const REPASSAVEIS = new Set(["oferta", "resposta", "candidato"]);
 const VERSAO = 1; // protocolo.Versao
 const TAMANHO_MAX = 64 * 1024; // igual a protocolo.SinalTamanhoMax
-const SALA_RE = /^[A-Za-z0-9-]{4,32}$/;
-const SALA_MIN_PADRAO = 16; // protocolo.SalaMinimaPadrao
-const PRAZO_ENTRAR_MS = 10_000;
 const MOTIVO_RECUSA = "entrada recusada"; // igual a protocolo.MotivoRecusa
+const TENTATIVAS_POR_MINUTO = 10; // por IP, por sessao
+const ORIGENS_PADRAO = ["https://reipairsys.reipair.com.br"];
+const DURACAO_MAX_MIN_PADRAO = 120; // teto da conexao de sinalizacao; o prazo exato da sessao virá da Edge Function futura
+const MARGEM_META_MS = 10 * 60_000;
+const COMPROMISSO_RE = /^[0-9a-f]{64}$/;
 
 const outroPapel = (papel) => (papel === "agente" ? "tecnico" : "agente");
 
-// Cabecalhos da pagina do tecnico (S10): CSP sem inline, sem moldura, sem sniffing.
+// Cabecalhos da pagina de teste do tecnico (S10/A8): CSP sem inline, sem moldura, sem sniffing.
 export function cabecalhosSeguros(host) {
   return {
     "Content-Security-Policy":
@@ -37,20 +52,34 @@ export function cabecalhosSeguros(host) {
   };
 }
 
-// S8: o navegador do tecnico so pode abrir a sinalizacao a partir de uma pagina
-// de origem conhecida: a propria do Worker ou as listadas em ORIGENS_PERMITIDAS
-// (separadas por virgula). Cliente sem Origin (agente, ferramentas) nao e navegador.
-export function origemPermitida(origem, propria, lista) {
+// S8: o navegador do tecnico so abre a sinalizacao a partir de uma origem conhecida: o ReiPairSyS de
+// producao, as de ORIGENS_PERMITIDAS (virgula) e, SO com MODO_DEV=1, localhost, 127.0.0.1 e a propria
+// pagina do Worker. Cliente sem Origin (agente, ferramentas) nao e navegador: so passa com ticket valido.
+export function origemPermitida(origem, env, propria) {
   if (!origem) return true;
-  if (origem === propria) return true;
-  return String(lista || "").split(",").map((s) => s.trim()).filter(Boolean).includes(origem);
+  if (ORIGENS_PADRAO.includes(origem)) return true;
+  const extras = String((env && env.ORIGENS_PERMITIDAS) || "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (extras.includes(origem)) return true;
+  if (env && env.MODO_DEV === "1") {
+    if (origem === propria) return true;
+    return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?$/.test(origem);
+  }
+  return false;
 }
+
+function registrar(evento, campos) {
+  console.log(JSON.stringify({ evento, ...campos })); // nunca ticket, segredo, SDP nem IP
+}
+
+const recusa = () => new Response(MOTIVO_RECUSA, { status: 403 });
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname !== "/ws") {
-      const resp = await env.ASSETS.fetch(request); // pagina do tecnico (index.html, app.js)
+      // A8: a pagina de teste so existe em modo dev; em producao nao e servida.
+      if (env.MODO_DEV !== "1") return new Response("nao encontrado", { status: 404, headers: { "X-Content-Type-Options": "nosniff" } });
+      const resp = await env.ASSETS.fetch(request);
       const h = new Headers(resp.headers);
       for (const [k, v] of Object.entries(cabecalhosSeguros(url.host))) h.set(k, v);
       return new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers: h });
@@ -59,97 +88,215 @@ export default {
       return new Response("esperava WebSocket", { status: 426 });
     }
     const papel = url.searchParams.get("papel") || "";
-    if (!PAPEIS.includes(papel)) {
+    const sid = (url.searchParams.get("sid") || "").toLowerCase();
+    if (!PAPEIS.includes(papel) || !ehUuid(sid)) {
       return new Response("pedido invalido", { status: 400 });
     }
-    if (papel === "tecnico" && !origemPermitida(request.headers.get("Origin"), url.origin, env.ORIGENS_PERMITIDAS)) {
+    if (papel === "tecnico" && !origemPermitida(request.headers.get("Origin"), env, url.origin)) {
       return new Response("origem nao permitida", { status: 403 });
     }
-    return env.SALA.get(env.SALA.idFromName("hub")).fetch(request);
+    // A5: confere o ticket SEM ESTADO antes de qualquer Durable Object. Sem ticket valido nao ha objeto.
+    const ticket = ticketDoCabecalho(request.headers.get("Sec-WebSocket-Protocol"));
+    const v = ticket
+      ? await verificarTicket(ticket, env.REMOTO_TICKET_SECRET, Math.floor(Date.now() / 1000), { sessaoId: sid, papel })
+      : { ok: false, erro: "sem_ticket" };
+    if (!v.ok) {
+      registrar("recusa", { motivo: v.erro, papel, etapa: "worker" });
+      return recusa();
+    }
+    // Limite de taxa opcional (binding ratelimits, ver wrangler.jsonc): por regiao, aproximado.
+    if (env.LIMITE_ENTRADA) {
+      try {
+        const { success } = await env.LIMITE_ENTRADA.limit({ key: `${papel}:${request.headers.get("CF-Connecting-IP") || "?"}` });
+        if (!success) { registrar("recusa", { motivo: "limite_de_taxa_worker", papel }); return recusa(); }
+      } catch (_) { /* binding indisponivel: o limite do objeto continua valendo */ }
+    }
+    return env.SALA.get(env.SALA.idFromName(sid)).fetch(request);
   },
 };
 
 export class Sala {
   constructor(state, env) {
     this.state = state;
-    this.minimo = Number((env && env.SALA_MIN) || SALA_MIN_PADRAO);
+    this.env = env || {};
     this.agora = () => Date.now();
+    this.limite = new LimiteTaxa(TENTATIVAS_POR_MINUTO, 60_000);
+    this.meta = null; // {lid, did, ate}: fixado pelo primeiro ticket aceito, com expiracao (A10)
+    this.jtis = new Map(); // jti -> ate (ms): uso unico garantido pelo proprio objeto da sessao (A4)
+    this.carregando = null;
+  }
+
+  duracaoMs() {
+    const n = Number(this.env.DURACAO_MAX_MIN);
+    return (Number.isFinite(n) && n > 0 ? n : DURACAO_MAX_MIN_PADRAO) * 60_000;
+  }
+
+  // Carrega meta, jtis e limite do storage (sobrevivem a hibernacao). FALHA FECHADA: se nao der para ler, recusa.
+  async pronto() {
+    if (!this.carregando) {
+      this.carregando = (async () => {
+        const st = this.state.storage;
+        const [meta, jtis, limite] = await Promise.all([st.get("meta"), st.get("jtis"), st.get("limite")]);
+        const agora = this.agora();
+        this.meta = meta && meta.ate > agora ? meta : null;
+        this.jtis = new Map(Object.entries(jtis || {}).filter(([, ate]) => ate > agora));
+        this.limite.importar(limite, agora);
+        return true;
+      })().catch(() => { this.carregando = null; return false; });
+    }
+    return this.carregando;
+  }
+
+  purgar(agora) {
+    for (const [j, ate] of this.jtis) if (ate <= agora) this.jtis.delete(j);
+    if (this.meta && this.meta.ate <= agora && this.state.getWebSockets().length === 0) this.meta = null;
   }
 
   anexo(ws) {
-    return ws.deserializeAttachment() || {};
+    try { return ws.deserializeAttachment() || {}; } catch (_) { return {}; }
   }
 
-  // Ocupante atual (ja entrou, ainda aberto) de um papel numa sala, sem contar "exceto".
-  ocupante(sala, papel, exceto = null) {
+  gravar(ws, mudancas) {
+    try { ws.serializeAttachment({ ...this.anexo(ws), ...mudancas }); } catch (_) { /* socket ja fechado */ }
+  }
+
+  // A6: todo send passa por aqui.
+  enviar(ws, obj) {
+    try { ws.send(typeof obj === "string" ? obj : JSON.stringify(obj)); return true; } catch (_) { return false; }
+  }
+
+  ocupante(papel, exceto = null) {
     for (const ws of this.state.getWebSockets()) {
       if (ws === exceto) continue;
       const a = this.anexo(ws);
-      if (a.sala === sala && a.papel === papel && !a.fechando) return ws;
+      if (a.papel === papel && a.estado === "dentro") return ws;
     }
     return null;
+  }
+
+  async persistir(agora) {
+    const st = this.state.storage;
+    this.purgar(agora);
+    await Promise.all([
+      st.put("jtis", Object.fromEntries(this.jtis)),
+      this.meta ? st.put("meta", this.meta) : st.delete("meta"),
+      st.put("limite", this.limite.exportar(agora)),
+    ]);
   }
 
   async fetch(request) {
     const url = new URL(request.url);
     const papel = url.searchParams.get("papel");
+    const sid = (url.searchParams.get("sid") || "").toLowerCase();
+    const ip = request.headers.get("CF-Connecting-IP") || "desconhecido";
+    if (!PAPEIS.includes(papel) || !ehUuid(sid)) return recusa();
+    if (!(await this.pronto())) { registrar("recusa", { motivo: "storage_indisponivel", papel }); return recusa(); }
+    const agora = this.agora();
+    this.purgar(agora);
+
+    // Limite por IP dentro da sessao (persistido: sobrevive a hibernacao).
+    const dentroDoLimite = this.limite.permitir(ip, agora);
+    try { await this.state.storage.put("limite", this.limite.exportar(agora)); } catch (_) { return recusa(); }
+    if (!dentroDoLimite) { registrar("recusa", { motivo: "limite_de_taxa", papel }); return recusa(); }
+
+    // O objeto confere o ticket de novo (defesa em profundidade): quem chega aqui pode nao ter vindo do Worker de borda.
+    const ticket = ticketDoCabecalho(request.headers.get("Sec-WebSocket-Protocol"));
+    const v = ticket
+      ? await verificarTicket(ticket, this.env.REMOTO_TICKET_SECRET, Math.floor(this.agora() / 1000), { sessaoId: sid, papel })
+      : { ok: false, erro: "sem_ticket" };
+    if (!v.ok) { registrar("recusa", { motivo: v.erro, papel }); return recusa(); }
+    const { jti, lid, did, exp } = v.payload;
+
+    // ---- Trecho SINCRONO (sem await): confere e reserva tudo antes de aceitar o socket. ----
+    const agora2 = this.agora();
+    if (this.jtis.has(jti)) { registrar("recusa", { motivo: "ticket_ja_usado", papel }); return recusa(); }
+    if (this.ocupante(papel)) { registrar("recusa", { motivo: "papel_ocupado", papel }); return recusa(); }
+    if (this.meta && this.meta.ate > agora2 && (this.meta.lid !== lid || this.meta.did !== did)) {
+      registrar("recusa", { motivo: "dispositivo_ou_loja_divergente", papel });
+      return recusa();
+    }
+    const outro = this.ocupante(outroPapel(papel));
+    if (outro) {
+      const ao = this.anexo(outro);
+      if (ao.lid !== lid || ao.did !== did) {
+        registrar("recusa", { motivo: "dispositivo_ou_loja_divergente", papel });
+        return recusa();
+      }
+    }
+    const prazo = agora2 + this.duracaoMs();
+    this.jtis.set(jti, exp * 1000 + TICKET_TOLERANCIA_RELOGIO_SEGUNDOS * 1000);
+    if (!this.meta || this.meta.ate <= agora2) this.meta = { lid, did, ate: prazo + MARGEM_META_MS };
     const par = new WebSocketPair();
     const [cliente, servidor] = Object.values(par);
     this.state.acceptWebSocket(servidor);
-    servidor.serializeAttachment({ papel, sala: null, t: this.agora() });
-    // Quem nao mandar "entrar" no prazo e fechado (alarm).
-    if (this.state.storage && this.state.storage.setAlarm) {
-      const atual = this.state.storage.getAlarm ? await this.state.storage.getAlarm() : null;
-      if (!atual) await this.state.storage.setAlarm(this.agora() + PRAZO_ENTRAR_MS);
+    servidor.serializeAttachment({ papel, sid, estado: "dentro", lid, did, prazo });
+    // ------------------------------------------------------------------------------------
+
+    try {
+      await this.persistir(agora2);
+      await this.agendarAlarme();
+    } catch (_) {
+      // Sem como guardar o jti, nao ha uso unico garantido: falha fechada.
+      this.jtis.delete(jti);
+      this.gravar(servidor, { estado: "fechando" });
+      try { servidor.close(1008, MOTIVO_RECUSA); } catch (_e) { /* ja fechado */ }
+      return recusa();
     }
-    return new Response(null, { status: 101, webSocket: cliente });
+    registrar("entrada", { papel });
+    const presente = this.ocupante(outroPapel(papel), servidor);
+    this.enviar(servidor, { v: VERSAO, tipo: "par", presente: presente !== null });
+    if (presente) this.enviar(presente, { v: VERSAO, tipo: "par", presente: true });
+    return new Response(null, { status: 101, webSocket: cliente, headers: { "Sec-WebSocket-Protocol": SUBPROTOCOLO } });
   }
 
+  // Recusa uma conexao ja aceita (viola o protocolo): avisa o par, responde generico e fecha.
   recusar(ws) {
-    const a = this.anexo(ws);
-    ws.serializeAttachment({ ...a, sala: null, fechando: true });
-    try { ws.send(JSON.stringify({ v: VERSAO, tipo: "erro", motivo: MOTIVO_RECUSA })); } catch (_) { /* ja fechado */ }
+    this.saiu(ws);
+    this.enviar(ws, { v: VERSAO, tipo: "erro", motivo: MOTIVO_RECUSA });
     try { ws.close(1008, MOTIVO_RECUSA); } catch (_) { /* ja fechado */ }
   }
 
-  entrar(ws, obj) {
-    const a = this.anexo(ws);
-    const ok = obj && obj.v === VERSAO && obj.tipo === "entrar" && typeof obj.sala === "string" &&
-      SALA_RE.test(obj.sala) && obj.sala.length >= this.minimo && PAPEIS.includes(a.papel);
-    if (!ok || this.ocupante(obj.sala, a.papel, ws)) { this.recusar(ws); return; }
-    ws.serializeAttachment({ papel: a.papel, sala: obj.sala });
-    const outro = this.ocupante(obj.sala, outroPapel(a.papel), ws);
-    ws.send(JSON.stringify({ v: VERSAO, tipo: "par", presente: outro !== null }));
-    if (outro) outro.send(JSON.stringify({ v: VERSAO, tipo: "par", presente: true }));
-  }
-
   async webSocketMessage(ws, mensagem) {
-    if (typeof mensagem !== "string" || mensagem.length > TAMANHO_MAX) {
-      if (!this.anexo(ws).sala) this.recusar(ws);
-      return;
-    }
+    const a = this.anexo(ws);
+    if (a.estado !== "dentro") return;
+    if (typeof mensagem !== "string" || mensagem.length > TAMANHO_MAX) return;
     let obj;
     try { obj = JSON.parse(mensagem); } catch (_) { obj = null; }
-    const a = this.anexo(ws);
-    if (!a.sala) { // primeira mensagem tem que ser "entrar"
-      if (!a.fechando) this.entrar(ws, obj);
-      return;
-    }
     if (!obj || obj.v !== VERSAO || !REPASSAVEIS.has(obj.tipo)) return; // descarta o resto
-    const destino = this.ocupante(a.sala, outroPapel(a.papel), ws);
-    if (destino) destino.send(mensagem);
+
+    if (obj.tipo === "oferta" || obj.tipo === "resposta") {
+      // O tecnico oferece e o agente responde; cada um so manda o que e seu.
+      if ((obj.tipo === "oferta") !== (a.papel === "tecnico")) return;
+      const imp = impressaoDoSdp(obj.sdp);
+      // sem impressao, mal formada, ambigua ou trocada no meio da conexao (A3: o certificado e estavel por WebSocket)
+      if (imp === null || (a.imp && a.imp !== imp)) {
+        registrar("recusa", { motivo: "impressao_dtls", papel: a.papel });
+        this.recusar(ws);
+        return;
+      }
+      // A1: a resposta do agente tem de carregar o compromisso H(nonce).
+      if (obj.tipo === "resposta" && !(typeof obj.compromisso === "string" && COMPROMISSO_RE.test(obj.compromisso))) {
+        registrar("recusa", { motivo: "sem_compromisso", papel: a.papel });
+        this.recusar(ws);
+        return;
+      }
+      if (!a.imp) this.gravar(ws, { imp });
+    }
+    const destino = this.ocupante(outroPapel(a.papel), ws);
+    if (destino) this.enviar(destino, mensagem);
   }
 
-  // R1: so avisa o par quando quem saiu era o ocupante atual do papel. Socket
-  // que nunca entrou (recusado, mudo), que estamos fechando de proposito ou que
-  // foi substituido por outro no mesmo papel nao gera aviso.
+  // A6: grava "fechando" em QUALQUER estado; so avisa o par se quem saiu estava dentro (R1).
+  // A3: quando o par sai, a impressao fixada do que ficou e zerada.
   saiu(ws) {
     const a = this.anexo(ws);
-    if (!a.sala || a.fechando) return;
-    if (this.ocupante(a.sala, a.papel, ws)) return; // ha outro no lugar: este era velho
-    const outro = this.ocupante(a.sala, outroPapel(a.papel), ws);
-    ws.serializeAttachment({ ...a, fechando: true });
-    if (outro) outro.send(JSON.stringify({ v: VERSAO, tipo: "par", presente: false }));
+    this.gravar(ws, { estado: "fechando" });
+    if (a.estado !== "dentro") return;
+    const outro = this.ocupante(outroPapel(a.papel), ws);
+    if (outro) {
+      this.gravar(outro, { imp: null });
+      this.enviar(outro, { v: VERSAO, tipo: "par", presente: false });
+    }
   }
 
   async webSocketClose(ws, codigo, motivo) {
@@ -161,18 +308,30 @@ export class Sala {
     this.saiu(ws);
   }
 
-  // Fecha quem abriu o WebSocket e nao mandou "entrar" a tempo.
-  async alarm() {
-    const agora = this.agora();
-    let restam = false;
+  // A9: agenda o alarme para o menor prazo entre as conexoes abertas.
+  async agendarAlarme() {
+    const st = this.state.storage;
+    if (!st || !st.setAlarm) return;
+    let menor = null;
     for (const ws of this.state.getWebSockets()) {
       const a = this.anexo(ws);
-      if (a.sala || a.fechando) continue;
-      if (agora - (a.t || 0) >= PRAZO_ENTRAR_MS) this.recusar(ws);
-      else restam = true;
+      if (a.estado === "dentro" && Number.isFinite(a.prazo) && (menor === null || a.prazo < menor)) menor = a.prazo;
     }
-    if (restam && this.state.storage && this.state.storage.setAlarm) {
-      await this.state.storage.setAlarm(agora + PRAZO_ENTRAR_MS);
+    if (menor !== null) await st.setAlarm(menor);
+  }
+
+  // A9: fecha a sinalizacao de quem passou do prazo; limpa o que venceu.
+  async alarm() {
+    const agora = this.agora();
+    for (const ws of this.state.getWebSockets()) {
+      const a = this.anexo(ws);
+      if (a.estado === "dentro" && Number.isFinite(a.prazo) && a.prazo <= agora) {
+        this.saiu(ws);
+        try { ws.close(1000, "prazo da sessao"); } catch (_) { /* ja fechado */ }
+      }
     }
+    await this.pronto();
+    try { await this.persistir(agora); } catch (_) { /* tenta no proximo alarme */ }
+    await this.agendarAlarme();
   }
 }

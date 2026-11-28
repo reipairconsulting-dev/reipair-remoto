@@ -21,6 +21,8 @@ type ambiente struct {
 	injetor entrada.Injetor
 	// confirmar pergunta ao dono do computador (bloqueia ate a resposta).
 	confirmar func() bool
+	// confirmarCodigo mostra o codigo de verificacao ao dono (A2) e bloqueia ate a resposta; so "Sim" libera.
+	confirmarCodigo func(codigo string) bool
 	// aviso e o indicador visivel de sessao ativa.
 	aviso indicador
 	// limites devolve o retangulo atual do monitor capturado.

@@ -1,0 +1,146 @@
+ReiPair Remoto - ACESSO PERMANENTE (E5)  |  desenho: 2.3.65.23 do documento mestre
+=====================================================================================
+
+O QUE FOI FEITO (e o que NAO foi instalado)
+-------------------------------------------
+Tudo aqui foi compilado e testado em modo usuario. NENHUM servico foi instalado,
+nenhuma pasta de sistema foi alterada, nenhuma configuracao do Windows foi mexida.
+O que so se prova instalando como servico esta no ROTEIRO DE TESTE MANUAL abaixo.
+
+Pacotes novos (todos em agente/permanente/, sem tocar no protocolo de entrada na sala):
+  dispositivo/  chave Ed25519 do computador (DPAPI de maquina + ACL SYSTEM/Administradores),
+                impressao digital (SHA-256 do texto da chave publica, igual ao banco),
+                prova de posse por assinatura de desafio (contextos separados)
+  senha/        senha do dono: Argon2id (64 MiB, t=3, p=2), politica de senha forte
+  totp/         segundo fator TOTP (RFC 6238), implementacao propria, vetores da RFC testados
+  conta/        caso de uso "autenticar": senha + TOTP, 5 erros = bloqueio de 15 min, gravado em disco
+  api/          cliente HTTPS: vinculo (fn_iniciar_vinculo) e avisos de senha errada/certa COM assinatura (M10)
+  servico/      Gerente (confere e lanca a captura), Presenca (WebSocket + handshake assinado), mensagens
+  lancador/     lancamento na sessao do console: WTSQueryUserToken / token SYSTEM com sessao trocada,
+                CreateProcessAsUser, Job com KILL_ON_JOB_CLOSE; ajuda para seguir o desktop de entrada
+  privacidade/  modo "tela preta": politica pura + janela preta com WDA_EXCLUDEFROMCAPTURE
+  instalacao/   passo interativo "configurar" do instalador
+Executavel:   cmd/reipair-servico  (servico + comandos)
+Instalador:   instalador/reipair-remoto.iss  (Inno Setup 6)
+Apoio de teste: ferramentas/captura-falsa (substitui o agente.exe), scripts/api-falsa-vinculo.mjs
+
+COMANDOS DO reipair-servico.exe
+-------------------------------
+  executar                  roda como servico (o SCM chama) ou no console (depuracao)
+  configurar -dispositivo ... -token ... [-2fa] [-tela-preta]     (exige token ELEVADO)
+                            passo interativo; a senha SO e digitada no console (sem eco).
+                            NAO existe -api/-presenca/-loja: enderecos fixos no binario (B1); nome e CNPJ vem do servidor
+  instalar-servico [-modo-sistema-teste] | desinstalar-servico | iniciar | parar     (administrador)
+                            instalar-servico confere dono/ACL da pasta e dos .exe e e idempotente; o padrao e ModoUsuario (B3)
+  status [-configurado]     estado local sem segredos (-configurado: so o codigo de saida, usado pelo instalador)
+  remover-acesso [-sim]     revoga: avisa o servidor (assinado), desregistra o servico, apaga chave e senha
+Dados em %ProgramData%\ReiPair Remoto\ (so SYSTEM e Administradores): chave.bin (DPAPI), conta.json
+(hash Argon2id), config.json (enderecos), servico.log.
+
+COMO COMPILAR E TESTAR (modo usuario)
+-------------------------------------
+  set PATH=C:\Program Files\Go\bin;C:\msys64\ucrt64\bin;%PATH%
+  set CGO_ENABLED=1
+  go vet ./...  &&  go test -race ./...  &&  go run ./scripts/fitness todas
+  go build -o dist\reipair-servico.exe ./cmd/reipair-servico
+Testes de loopback (API/presenca falsas em 127.0.0.1) so existem com a tag de TESTE: go test -race -tags reipair_teste ./agente/permanente/...
+  A tag reipair_teste NUNCA pode entrar no binario do cliente (ela e a unica coisa que permite loopback); o CI so a usa em "go test".
+Teste que desenha a tela preta de verdade (pisca a tela por 1 s): REIPAIR_TESTE_TELA_PRETA=1 go test ./agente/permanente/privacidade -run Verdade -v
+
+GERAR O INSTALADOR (nao gerado: o Inno Setup nao esta instalado neste computador)
+----------------------------------------------------------------------------------
+  1. Instalar o Inno Setup 6 (licenca propria permissiva; uso comercial permitido):
+       winget install JRSoftware.InnoSetup      (ou baixar de https://jrsoftware.org/isinfo.php)
+  2. Garantir dist\agente.exe, dist\reipair-servico.exe e dist\licencas\ (o CI ja monta isso).
+  3. "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" instalador\reipair-remoto.iss
+     Saida: instalador\saida\ReiPairRemoto-Instalador.exe
+  O instalador e sem assinatura de codigo: o SmartScreen avisa ("Mais informacoes > Executar assim mesmo").
+  Uso (o link enviado ao contato cadastrado leva os parametros):
+     ReiPairRemoto-Instalador.exe /dispositivo=<id> /token=<token> /api=https://... /presenca=wss://... /loja="Loja X"
+  Modo silencioso e RECUSADO de proposito (trava 10 da 2.3.65.9).
+
+ROTEIRO DE TESTE MANUAL (use uma maquina virtual Windows 10 2004+ e Windows 11; conta administradora)
+----------------------------------------------------------------------------------------------------
+Preparo
+  P1. Copie dist\reipair-servico.exe para C:\Program Files\ReiPair Remoto\ e o captura-falsa
+      (go build -o agente.exe ./ferramentas/captura-falsa) como agente.exe na MESMA pasta.
+  P2. Em outro terminal: node scripts\api-falsa-vinculo.mjs   (API falsa na porta 8788).
+  P3. Sem a sinalizacao real, o item T6 em diante precisa de um servidor de presenca; ate o Worker
+      aceitar o handshake de presenca (A CONFIRMAR), valide T1 a T5 e T7 a T10.
+
+T1  Configurar (console de administrador)
+    reipair-servico-TESTE.exe configurar -dispositivo teste-1 -token tok -2fa -tela-preta   (binario de TESTE + API falsa; ver o fim deste arquivo)
+    Esperado: texto de consentimento; CONCORDO; senha pedida duas vezes SEM eco; senhas fracas recusadas;
+    segredo do autenticador mostrado e codigo confirmado; no fim, CODIGO DE APROVACAO 123456 e a
+    impressao digital em blocos de 8. A impressao deve ser igual a que "reipair-servico.exe status" mostra.
+T2  Permissoes: icacls "%ProgramData%\ReiPair Remoto\chave.bin"  -> so SYSTEM e Administradores.
+    Como usuario comum: type "%ProgramData%\ReiPair Remoto\conta.json"  -> acesso negado.
+T3  Chave: reinicie o Windows; "status" ainda mostra a MESMA impressao (DPAPI de maquina abre depois do boot).
+T4  Senha e bloqueio: (a partir do E5b, pelo canal local) 5 senhas erradas = bloqueio 15 min; senha certa
+    durante o bloqueio tambem recusada; apos 15 min volta. conta.json guarda o bloqueio (reinicie o servico no meio).
+T5  Servico: reipair-servico.exe instalar-servico ; iniciar ; sc query ReiPairRemoto  (RUNNING) ;
+    sc qfailure ReiPairRemoto (reiniciar em 5 s) ; ler servico.log. Parar ao desligar: iniciar/parar 5 vezes.
+T6  Lancamento (A CONFIRMAR, o mais importante). O PADRAO E ModoUsuario (usuario = o dono logado); para testar SYSTEM
+    use "instalar-servico -modo-sistema-teste". Conferir tambem o canal local: o ticket NAO aparece na linha de comando
+    do processo (wmic process get commandline) e a conferencia de senha funciona so para o PID do filho: com o servico no ar e um pedido de sessao enviado pela presenca,
+    conferir captura-falsa.txt:
+      - sessao = a do console (nao 0);  - usuario = NT AUTHORITY\SYSTEM (modo sistema);
+      - desktop_de_entrada = Default com o usuario logado.
+    Matar o servico (taskkill /f /im reipair-servico.exe): o processo captura-falsa TEM que morrer junto (Job).
+T7  Tela de login e bloqueio (A CONFIRMAR): Win+L e pedir nova sessao: desktop_de_entrada deve ser Winlogon
+    e o processo SYSTEM deve conseguir anexar a thread (AnexarThreadAoDesktopDeEntrada). Sem usuario logado
+    (tela de login): conferir se ha sessao de console e se o modo sistema lanca.
+T8  UAC (A CONFIRMAR): rodar algo que peca elevacao com "Alternar para a area de trabalho segura" ligado:
+    o desktop de entrada vira Winlogon; SendInput de um processo SYSTEM anexado a esse desktop deve funcionar;
+    de um processo de usuario NAO funciona (UIPI/desktop). Registrar o resultado na 2.3.65.23.
+T9  Tela preta (Windows 10 2004+; testar tambem numa build menor, deve RECUSAR):
+    sessao permanente com perfil de privacidade: o monitor local fica preto, a faixa de aviso continua visivel,
+    e o ESPECTADOR (captura DXGI e captura GDI) ve a tela real. Conferir: clique do tecnico atravessa a janela
+    preta; Ctrl+Alt+Del mostra o desktop seguro normalmente; ao fim da sessao a tela volta sozinha. Com o dono
+    SEM ter marcado "tela preta" ou a loja sem permitir: o servico RECUSA o pedido (erro privacidade_proibida).
+T10 Desinstalar: remover pelo Windows. Esperado: servico removido, chave.bin e conta.json apagados,
+    "status" diz que nao esta configurado. Instalar de novo gera OUTRA chave (outra impressao digital).
+
+O QUE FICA A CONFIRMAR (e por que)
+----------------------------------
+ - Sessao 0 / sessao do console / UAC / login: o desenho segue a documentacao da Microsoft (2.3.65.23), mas o
+   lancamento do SYSTEM na sessao do usuario e o acesso a Winlogon so se provam rodando como servico (T6 a T8).
+ - Captura DXGI/GDI omitindo a janela da tela preta: a doc diz "nao aparece em outro lugar que nao o monitor",
+   mas nao cita Desktop Duplication. Provar em T9.
+ - Os nomes dos argumentos do processo de captura (-sessao-permanente, -ticket, -sinal, -entrada, -tela-preta), o
+   formato das mensagens de presenca e os caminhos da API (/remoto/...) sao propostas do E5.
+ - Canal local (pipe nomeado) entre o processo de captura e o servico para conferir a senha digitada pelo
+   tecnico (a senha chega ao processo de captura pelo DataChannel; quem guarda o hash e o servico): FALTA (E5b).
+
+
+REVISAO OPUS (B1 a B14), O QUE MUDOU
+-----------------------------------
+ B1  destinos/: hosts FIXOS no binario (zfnfqcbnxzguforojabq.supabase.co, reipair-remoto-sinal.reipairconsulting.workers.dev;
+     o subdominio da conta no workers.dev e A CONFIRMAR ao publicar). Nada de URL por parametro, arquivo ou mensagem.
+     Loopback so com a tag reipair_teste. Nome e CNPJ da loja vem da resposta do servidor (InfoConvite) depois de validar o token.
+ B2  seguro/: pasta de dados via SHGetKnownFolderPath, criada com descritor completo (dono Administradores, DACL SY+BA);
+     existente com outro dono, ACL frouxa ou ponto de reanalise e RECUSADA; arquivos abertos sem seguir reparse e
+     recusados se tiverem hardlink; "configurar" exige token elevado; o servico confere na partida e antes de cada lancamento.
+ B3/B4  ModoUsuario e o padrao (ModoSistema so com instalar-servico -modo-sistema-teste); antes de instalar o servico e de
+     cada lancamento confere dono SY/BA/TrustedInstaller e que ninguem mais escreve; instalador com pasta fixa em
+     Arquivos de Programas, sem pagina de pasta, /DIR recusado.
+ B5  o ticket e a URL do sinal chegam ao filho pelo canal local (pipe com ACL + PID do filho), nunca por argv; o sinal vem
+     de destinos, nao da mensagem de presenca.
+ B6  assinatura de presenca/avisos inclui host e carimbo de tempo (dispositivo.Mensagem, prefixo v2). O SERVIDOR deve emitir
+     nonce novo, aleatorio, de uso unico e curto; remontar a mensagem com o SEU host; recusar carimbo fora de +-60 s; marcar o
+     nonce como usado antes de aceitar.
+ B7  canal/: o servico confere senha e TOTP do tecnico (conta.Autenticador, 5 erros = bloqueio) por pipe local; sem
+     confirmar em 2 min o filho e derrubado. Formato da impressao DTLS assinada em dispositivo.MensagemImpressaoDTLS com
+     vetor fixo (conferido tambem com Node) para a pagina. FALTA no agente: nao enviar video nem aceitar entrada antes
+     de canal.Cliente.Conferir devolver ok, e a pagina conferir a impressao assinada antes de mandar a senha (E5b).
+ B8  atualizar/reinstalar detecta acesso valido (status -configurado), pula "configurar", para o servico antes de trocar os
+     arquivos e nunca apaga o acesso existente; so desfaz o que ele mesmo criou.
+ B9  sync.Once em Encerrar; tela preta nasce invisivel, exclusao da captura aplicada e conferida ANTES de mostrar, campos
+     sob mutex, vigia a troca de monitores; so liga em sessao lancada pelo servico.
+ B10 api: CheckRedirect recusa qualquer redirecionamento. B12 remover-acesso avisa o servidor e desinstala o servico.
+ B13 senha em Unicode NFC. B14 .exe sem extensao recusado; pasta de dados por SHGetKnownFolderPath.
+
+TESTE MANUAL DA API FALSA (build de teste)
+  go build -tags reipair_teste -o dist\reipair-servico-TESTE.exe ./cmd/reipair-servico
+  set REIPAIR_TESTE_BASE=http://127.0.0.1:8788   (e node scripts\api-falsa-vinculo.mjs); o binario normal ignora essa variavel.
+  Este binario TESTE nao vai para o cliente nem para o instalador.

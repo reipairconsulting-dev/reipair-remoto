@@ -210,6 +210,9 @@ func (s *Sessao) cicloCaptura() error {
 			dur2 = time.Millisecond
 		}
 		ultimoEnvio = d
+		if s.retido.Load() { // A2: sem o "Sim" ao codigo de verificacao nenhum quadro sai da maquina
+			continue
+		}
 		if err := s.track.WriteSample(media.Sample{Data: append([]byte(nil), dados...), Duration: dur2}); err != nil {
 			log.Printf("envio RTP: %v", err)
 		}

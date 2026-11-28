@@ -1,0 +1,6 @@
+{
+  "name": "reipair-remoto-sinal",
+  "private": true,
+  "type": "module",
+  "description": "Worker de sinalizacao do ReiPair Remoto (Durable Object por sessao, ticket rr1)"
+}

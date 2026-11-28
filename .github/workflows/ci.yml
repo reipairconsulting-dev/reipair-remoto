@@ -72,10 +72,14 @@ jobs:
         run: go test ./...
       - name: go test -race
         run: go test -race ./...
+      - name: Testes de loopback do acesso permanente (build de TESTE; esta tag NUNCA entra no binario do cliente)
+        run: go test -race -tags reipair_teste ./agente/permanente/...
       - name: Gate de licencas com CGO_ENABLED=1 (so o build Windows com cgo traz libvpx e o yuv em C)
         run: go run ./scripts/fitness todas
       - name: Compila o agente (um unico .exe, ligado de forma estatica)
         run: go build -trimpath -ldflags "-s -w -extldflags=-static" -o dist/agente.exe ./agente
+      - name: Compila o servico do acesso permanente (E5, sem cgo)
+        run: go build -trimpath -ldflags "-s -w" -o dist/reipair-servico.exe ./cmd/reipair-servico
       - name: Textos de licenca das bibliotecas nativas vao junto no dist
         shell: pwsh
         run: Copy-Item -Recurse -Force licencas dist/licencas

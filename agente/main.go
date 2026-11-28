@@ -5,6 +5,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,29 +19,34 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/kbinani/screenshot"
+	"github.com/pion/webrtc/v4"
 
 	"github.com/reipair/reipair-remoto/agente/entrada"
 	"github.com/reipair/reipair-remoto/protocolo"
 )
 
 type config struct {
-	sinal      string
-	sala       string
-	fps        int
-	kbps       int
-	maxLargura int
-	monitor    int
-	cpuUsed    int
-	threads    int
-	entrada    bool
-	stun       string
-	captura    string
-	resiliente bool
-	dropFrame  int
-	maxQ       int
-	adaptativo bool
-	cursor     bool
-	keepalive  time.Duration
+	sinal       string
+	sala        string
+	ticket      string
+	certificado *webrtc.Certificate // A3: um certificado DTLS por conexao de sinalizacao (so com -ticket)
+	verif       *verificacao        // A1/A2: compromisso e codigo da sessao em curso (so com -ticket)
+	fonte       FonteTicket         // nao nulo quando -ticket: entra no Worker com o ticket rr1
+	fps         int
+	kbps        int
+	maxLargura  int
+	monitor     int
+	cpuUsed     int
+	threads     int
+	entrada     bool
+	stun        string
+	captura     string
+	resiliente  bool
+	dropFrame   int
+	maxQ        int
+	adaptativo  bool
+	cursor      bool
+	keepalive   time.Duration
 }
 
 const (
@@ -53,6 +59,7 @@ func main() {
 	var c config
 	flag.StringVar(&c.sinal, "sinal", "ws://127.0.0.1:8787/ws", "URL WebSocket da sinalizacao (ws:// so na rede local; fora dela use wss://)")
 	flag.StringVar(&c.sala, "sala", "", "codigo da sala (16 a 32: letras, numeros, hifen); vazio = o agente gera um aleatorio e mostra no console")
+	flag.StringVar(&c.ticket, "ticket", "", "ticket de sessao rr1 (Worker de sinalizacao; vale 120 s e e de uso unico); no lugar de -sala")
 	flag.IntVar(&c.fps, "fps", 30, "quadros por segundo alvo")
 	flag.IntVar(&c.kbps, "kbps", 3000, "taxa de bits alvo do VP8 (kbps)")
 	flag.IntVar(&c.maxLargura, "max-largura", 1920, "reduz a captura se a largura passar disso (0 = nativo)")
@@ -70,7 +77,16 @@ func main() {
 	flag.DurationVar(&c.keepalive, "keepalive", time.Second, "intervalo do quadro de manutencao com a tela parada")
 	flag.Parse()
 
-	if c.sala == "" {
+	if c.ticket != "" {
+		if c.sala != "" {
+			log.Fatal("use -ticket OU -sala, nao os dois")
+		}
+		f, err := NovoTicketFixo(c.ticket)
+		if err != nil {
+			log.Fatal(err)
+		}
+		c.fonte = f
+	} else if c.sala == "" {
 		cod, err := GerarCodigoSala(tamanhoSalaGerada)
 		if err != nil {
 			log.Fatal(err)
@@ -82,7 +98,9 @@ func main() {
 	if _, err := ValidarURLSinal(c.sinal); err != nil {
 		log.Fatal(err)
 	}
-	mostrarCodigo(c.sala)
+	if c.fonte == nil {
+		mostrarCodigo(c.sala)
+	}
 	entrada.ConfigurarDPI()
 
 	n := screenshot.NumActiveDisplays()
@@ -115,6 +133,9 @@ func main() {
 		amb.confirmar = confirmarControleLocal
 		log.Print("-entrada ligada: a cada sessao o dono do computador sera perguntado antes de liberar mouse e teclado")
 	}
+	if c.fonte != nil {
+		amb.confirmarCodigo = confirmarCodigoLocal // A2: o dono confirma o codigo de verificacao antes de video e entrada
+	}
 	amb.aviso.Atualizar(false, false) // titulo "aguardando tecnico"
 
 	sair := make(chan os.Signal, 1)
@@ -125,6 +146,9 @@ func main() {
 	for {
 		inicio := time.Now()
 		err := rodar(c, amb)
+		if errors.Is(err, errTicketEsgotado) {
+			log.Fatalf("encerrado: %v", err) // ticket de uso unico: nao ha o que repetir
+		}
 		if time.Since(inicio) > 30*time.Second {
 			bo.zerar() // a conexao durou: a proxima queda recomeca devagar
 		}
@@ -177,8 +201,27 @@ func rodar(c config, amb ambiente) error {
 	}
 	q := url.Values{}
 	q.Set("papel", "agente")
+	var ticket, sid string
+	dialer := *websocket.DefaultDialer
+	if c.fonte != nil {
+		// O sid (sessao) vai na URL so para escolher a sala (nao e segredo). O ticket, que e o segredo, vai no
+		// cabecalho Sec-WebSocket-Protocol (A5), nunca na URL; o Worker o confere antes de criar a sala.
+		if ticket, err = c.fonte.Proximo(context.Background()); err != nil {
+			return err
+		}
+		if sid, err = protocolo.SidDoTicket(ticket); err != nil {
+			return err
+		}
+		q.Set("sid", sid)
+		dialer.Subprotocols = []string{subprotocoloSinal, ticket}
+		// A3: um certificado DTLS por conexao de sinalizacao, reaproveitado em todas as sessoes dela, para a
+		// impressao fixada pelo Worker nao mudar numa renegociacao.
+		if c.certificado, err = NovoCertificadoDTLS(); err != nil {
+			return err
+		}
+	}
 	u.RawQuery = q.Encode()
-	ws, _, err := websocket.DefaultDialer.Dial(u.String(), nil)
+	ws, _, err := dialer.Dial(u.String(), nil)
 	if err != nil {
 		return err
 	}
@@ -192,9 +235,11 @@ func rodar(c config, amb ambiente) error {
 		_ = ws.SetWriteDeadline(time.Now().Add(escritaPrazo))
 		_ = ws.WriteJSON(v)
 	}
-	entrar := protocolo.NovoSinal(protocolo.SinalEntrar)
-	entrar.Sala = c.sala
-	enviar(entrar)
+	if c.fonte == nil { // sinal Go de laboratorio: o codigo da sala vai na primeira mensagem
+		entrar := protocolo.NovoSinal(protocolo.SinalEntrar)
+		entrar.Sala = c.sala
+		enviar(entrar)
+	}
 
 	// Sinalizacao morta (rede caiu sem fechar) e detectada por ping/pong.
 	_ = ws.SetReadDeadline(time.Now().Add(pongEspera))
@@ -249,7 +294,18 @@ func rodar(c config, amb ambiente) error {
 				sessao.Fechar()
 				sessao = nil
 			}
-			sessao, err = NovaSessao(c, amb, enviar)
+			cfgSessao := c
+			if c.fonte != nil {
+				// Itens S2/A1/A2: a oferta precisa ter impressao DTLS valida; o agente sorteia o nonce, manda so o
+				// compromisso na resposta e so libera video e entrada depois que o dono confirmar o codigo.
+				v, e := novaVerificacao(sid, s.SDP)
+				if e != nil {
+					log.Printf("oferta recusada: %v", e)
+					continue
+				}
+				cfgSessao.verif = v
+			}
+			sessao, err = NovaSessao(cfgSessao, amb, enviar)
 			if err != nil {
 				log.Printf("erro ao criar sessao: %v", err)
 				sessao = nil

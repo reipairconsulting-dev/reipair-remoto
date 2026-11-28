@@ -1,14 +1,18 @@
 "use strict";
 // ReiPair Remoto E0 - pagina do tecnico. Conecta na sala, recebe o video do
 // agente e envia mouse/teclado pelo DataChannel "entrada" (coordenadas 0..1).
-// O codigo da sala vai na primeira mensagem do WebSocket, nunca na URL do /ws.
+// O ticket rr1 vai no cabecalho Sec-WebSocket-Protocol (A5), nunca na URL. O sid (que nao e segredo) vai na URL
+// para escolher a sala. So no laboratorio com o sinal Go vale o codigo de sala (primeira mensagem "entrar").
+// A1/A2: o codigo de verificacao so aparece depois que o agente revela o nonce pelo DataChannel e o compromisso
+// da resposta confere; a entrada so e enviada depois do "liberado" do agente (o dono confirmou o codigo).
 
-const { normalizarNoVideo, codigoSalaValido, codigoDaUrl, interpretar, envelope } = window.RegrasRemoto;
+const { normalizarNoVideo, codigoSalaValido, codigoDaUrl, interpretar, envelope, ticketValido, sidDoTicket, impressaoDoSdp, codigoConfirmado, subprotocolos } = window.RegrasRemoto;
 const STUN = [{ urls: "stun:stun.l.google.com:19302" }];
 const $ = (id) => document.getElementById(id);
 const el = { sala: $("sala"), conectar: $("conectar"), desconectar: $("desconectar"), estado: $("estado"),
   video: $("video"), tela: $("tela"), enviar: $("enviarEntrada") };
 
+let sidAtual = "", modoTicket = false, impTecnico = null, impAgente = null, compromissoAtual = null, liberado = false, certAtual = null;
 let ws = null, pc = null, canal = null, timerStats = null, timerPing = null;
 let tConectar = 0, ultimaStats = null, rttCanal = null;
 const teclasBaixas = new Set();
@@ -24,34 +28,58 @@ function enviarWS(obj) {
   if (ws && ws.readyState === 1) ws.send(envelope(obj));
 }
 
-function conectar() {
-  const sala = el.sala.value.trim();
-  if (!codigoSalaValido(sala)) { mostrarEstado("digite o codigo da sala mostrado no console do agente"); return; }
+async function conectar() {
+  const segredo = el.sala.value.trim();
+  const comTicket = ticketValido(segredo);
+  const sid = comTicket ? sidDoTicket(segredo) : "";
+  if (comTicket && !sid) { mostrarEstado("ticket ilegivel: gere outro"); return; }
+  if (!comTicket && !codigoSalaValido(segredo)) { mostrarEstado("cole o ticket rr1 (ou o codigo de sala do laboratorio)"); return; }
   desconectar(true);
+  modoTicket = comTicket; sidAtual = sid; impTecnico = null;
+  $("verificacao").hidden = true;
+  if (comTicket) el.sala.value = ""; // o ticket e de uso unico: nao fica na tela nem no campo
   tConectar = performance.now();
   metricas.primeiraImagemMs = null;
   $("s-primeira").textContent = "-";
   el.conectar.disabled = true; el.desconectar.disabled = false;
+  // A3: UM certificado DTLS por conexao de sinalizacao, reaproveitado em todo RTCPeerConnection dela: a impressao
+  // no SDP nao muda numa renegociacao e o Worker pode fixa-la.
+  const aguardaCert = RTCPeerConnection.generateCertificate({ name: "ECDSA", namedCurve: "P-256" });
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  const este = new WebSocket(`${proto}//${location.host}/ws?papel=tecnico`);
+  const endereco = `${proto}//${location.host}/ws?papel=tecnico${comTicket ? "&sid=" + sid : ""}`;
+  let abriu = false;
+  const este = comTicket ? new WebSocket(endereco, subprotocolos(segredo)) : new WebSocket(endereco);
   ws = este;
-  este.onopen = () => {
+  este.onopen = async () => {
     if (ws !== este) return;
-    este.send(envelope({ tipo: "entrar", sala })); // o codigo viaja aqui, fora da URL
+    abriu = true;
+    certAtual = await aguardaCert;
+    if (!comTicket) este.send(envelope({ tipo: "entrar", sala: segredo })); // laboratorio: o codigo viaja aqui, fora da URL
     mostrarEstado("sinalizacao conectada, aguardando agente...");
   };
-  este.onclose = () => { if (ws === este) { mostrarEstado("sinalizacao encerrada"); el.conectar.disabled = false; } };
+  este.onclose = () => {
+    if (ws !== este) return;
+    mostrarEstado(abriu ? "sinalizacao encerrada" : "entrada recusada: ticket invalido, vencido ou ja usado (gere outro), ou ja ha um tecnico nesta sessao");
+    el.conectar.disabled = false;
+  };
   este.onmessage = async (ev) => {
     if (ws !== este) return;
     const m = interpretar(ev.data); // JSON invalido ou versao desconhecida: ignora
     if (!m) return;
     try {
       if (m.tipo === "erro") {
-        mostrarEstado("entrada recusada: confira o codigo (ou ja ha um tecnico nesta sala)");
+        mostrarEstado("entrada recusada: ticket invalido, vencido ou ja usado (gere outro), ou ja ha um tecnico nesta sessao");
         desconectar(true);
       } else if (m.tipo === "par") {
         if (m.presente) await iniciarOferta(); else mostrarEstado("aguardando agente...");
       } else if (m.tipo === "resposta" && pc) {
+        if (modoTicket) { // S2/A1: impressao DTLS valida e compromisso H(nonce) na resposta; o codigo so sai depois do nonce
+          impAgente = impressaoDoSdp(m.sdp);
+          compromissoAtual = m.compromisso;
+          if (!impAgente || !impTecnico || !/^[0-9a-f]{64}$/.test(compromissoAtual || "")) {
+            mostrarEstado("resposta sem impressao DTLS ou compromisso valido: conexao recusada"); desconectar(true); return;
+          }
+        }
         await pc.setRemoteDescription({ type: "answer", sdp: m.sdp });
       } else if (m.tipo === "candidato" && pc && m.candidato) {
         await pc.addIceCandidate(m.candidato);
@@ -63,14 +91,19 @@ function conectar() {
 async function iniciarOferta() {
   if (pc) { pc.close(); pc = null; }
   mostrarEstado("negociando...");
-  pc = new RTCPeerConnection({ iceServers: STUN });
+  liberado = false; impAgente = null; compromissoAtual = null;
+  $("verificacao").hidden = true;
+  pc = new RTCPeerConnection(certAtual ? { iceServers: STUN, certificates: [certAtual] } : { iceServers: STUN });
   pc.addTransceiver("video", { direction: "recvonly" });
   canal = pc.createDataChannel("entrada", { ordered: true });
   canal.onopen = () => { mostrarEstado("conectado"); iniciarPing(); };
   canal.onclose = () => { pararPing(); };
   canal.onmessage = (ev) => {
     const m = interpretar(ev.data);
-    if (m && m.t === "pong") { rttCanal = performance.now() - m.ts; metricas.rttCanal = rttCanal; }
+    if (!m) return;
+    if (m.t === "pong") { rttCanal = performance.now() - m.ts; metricas.rttCanal = rttCanal; }
+    else if (modoTicket && m.t === "sas") tratarNonce(m.n);
+    else if (modoTicket && m.t === "liberado" && $("verificacao").hidden === false) { liberado = true; mostrarEstado("conectado: liberado pelo cliente"); }
   };
   pc.onicecandidate = (ev) => {
     if (ev.candidate) enviarWS({ tipo: "candidato", candidato: ev.candidate.toJSON() });
@@ -87,11 +120,22 @@ async function iniciarOferta() {
   };
   const oferta = await pc.createOffer();
   await pc.setLocalDescription(oferta);
+  impTecnico = impressaoDoSdp(oferta.sdp);
   enviarWS({ tipo: "oferta", sdp: oferta.sdp });
   iniciarStats();
 }
 
+// A1: so mostra o codigo se H(nonce) confere com o compromisso que veio na resposta (antes do DTLS).
+async function tratarNonce(nonce) {
+  const codigo = await codigoConfirmado(sidAtual, impTecnico, impAgente, nonce, compromissoAtual);
+  if (codigo === null) { mostrarEstado("o nonce nao confere com o compromisso: sessao encerrada (possivel interceptacao)"); desconectar(true); return; }
+  $("codigo-verificacao").textContent = codigo;
+  $("verificacao").hidden = false;
+  mostrarEstado("leia o codigo ao cliente; a entrada so libera depois que ele confirmar");
+}
+
 function desconectar(silencioso) {
+  liberado = false;
   soltarTudo();
   pararPing(); pararStats();
   const w = ws; ws = null; if (w) w.close();
@@ -105,7 +149,8 @@ function desconectar(silencioso) {
 function enviar(m) {
   if (canal && canal.readyState === "open") canal.send(envelope(m));
 }
-function entradaAtiva() { return el.enviar.checked && canal && canal.readyState === "open"; }
+// A2: no modo ticket a entrada so sai depois do "liberado" do agente (o dono confirmou o codigo).
+function entradaAtiva() { return el.enviar.checked && canal && canal.readyState === "open" && (!modoTicket || liberado); }
 
 // Solta teclas e botoes que a pagina ainda considera pressionados. Vale ao
 // desmarcar a caixa, perder o foco, esconder a aba ou desconectar: o computador
@@ -230,6 +275,7 @@ async function coletarStats() {
 
 el.conectar.addEventListener("click", conectar);
 el.desconectar.addEventListener("click", () => desconectar(false));
+// Codigo de sala do laboratorio pode vir no fragmento (#sala=); o ticket so e colado a mao.
 const salaDaUrl = codigoDaUrl(location.hash, location.search);
 if (salaDaUrl) el.sala.value = salaDaUrl;
 if (new URLSearchParams(location.search).get("auto") === "1" && salaDaUrl) conectar();

@@ -45,7 +45,79 @@
   // Monta o envelope ja na versao atual.
   function envelope(obj) { return JSON.stringify(Object.assign({ v: VERSAO }, obj)); }
 
-  const api = { VERSAO, normalizarNoVideo, codigoSalaValido, codigoDaUrl, versaoValida, interpretar, envelope };
+  // --- Ticket rr1 (E2) e codigo de verificacao DTLS (item S2) ---
+
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  // Forma do ticket (rr1.<payload>.<assinatura>); quem verifica a assinatura e o Worker.
+  function ticketValido(s) {
+    return typeof s === "string" && s.length <= 1024 && /^rr1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(s);
+  }
+
+  // sid (sessao) do payload do ticket, sem verificar a assinatura; "" se nao for um ticket legivel.
+  function sidDoTicket(ticket) {
+    if (!ticketValido(ticket)) return "";
+    try {
+      const b64 = ticket.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+      const bin = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+      const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+      const sid = JSON.parse(new TextDecoder().decode(bytes)).sid;
+      return typeof sid === "string" && UUID.test(sid) ? sid.toLowerCase() : "";
+    } catch (_) { return ""; }
+  }
+
+  // "sha-256 AA:BB:..." do SDP, ou null. A7: QUALQUER linha a=fingerprint fora do formato exato
+  // "a=fingerprint:sha-256 XX:...:XX" (32 pares) faz o parser recusar; todas as validas precisam ser iguais.
+  // Igual a protocolo.ImpressaoDoSDP (Go) e a impressaoDoSdp do Worker.
+  const LINHA_IMP = /^a=fingerprint:sha-256 (([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2})$/i;
+  function impressaoDoSdp(sdp) {
+    if (typeof sdp !== "string") return null;
+    let achada = null;
+    for (const bruta of sdp.split("\n")) {
+      const linha = bruta.endsWith("\r") ? bruta.slice(0, -1) : bruta;
+      if (!linha.trimStart().startsWith("a=fingerprint:")) continue;
+      const m = LINHA_IMP.exec(linha);
+      if (!m) return null;
+      const v = "sha-256 " + m[1].toUpperCase();
+      if (achada !== null && achada !== v) return null;
+      achada = v;
+    }
+    return achada;
+  }
+
+  async function sha256Hex(texto) {
+    const h = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(texto)));
+    return Array.from(h, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  // A1: H(nonce) = SHA-256("reipair-remoto-nonce-v1|<nonce em hex>") em hex minusculo (protocolo.Compromisso).
+  async function compromisso(nonceHex) { return sha256Hex("reipair-remoto-nonce-v1|" + nonceHex); }
+  const nonceValido = (s) => typeof s === "string" && /^[0-9a-f]{32}$/.test(s);
+  const compromissoValido = (s) => typeof s === "string" && /^[0-9a-f]{64}$/.test(s);
+
+  // 6 digitos: SHA-256("reipair-remoto-sas-v2|sid|impTecnico|impAgente|nonce"), 4 primeiros bytes big-endian mod 1e6.
+  // Mesma conta de protocolo.CodigoVerificacao (Go) e mesmo vetor de teste. O ReiPairSyS (TypeScript) tem de
+  // reproduzir este vetor quando a tela do tecnico sair daqui.
+  async function codigoVerificacao(sid, impTecnico, impAgente, nonceHex) {
+    const dados = new TextEncoder().encode("reipair-remoto-sas-v2|" + String(sid).toLowerCase() + "|" + impTecnico + "|" + impAgente + "|" + nonceHex);
+    const h = new DataView(await globalThis.crypto.subtle.digest("SHA-256", dados));
+    return String(h.getUint32(0, false) % 1000000).padStart(6, "0");
+  }
+
+  // Confere o nonce revelado contra o compromisso da resposta e devolve o codigo; null se nao bater.
+  async function codigoConfirmado(sid, impTecnico, impAgente, nonceHex, compromissoDaResposta) {
+    if (!nonceValido(nonceHex) || !compromissoValido(compromissoDaResposta)) return null;
+    if ((await compromisso(nonceHex)) !== compromissoDaResposta) return null;
+    return codigoVerificacao(sid, impTecnico, impAgente, nonceHex);
+  }
+
+  // Subprotocolos do WebSocket (A5): o ticket vai no cabecalho Sec-WebSocket-Protocol, nunca na URL.
+  const SUBPROTOCOLO = "reipair.v1";
+  const subprotocolos = (ticket) => [SUBPROTOCOLO, ticket];
+
+  const api = { VERSAO, normalizarNoVideo, codigoSalaValido, codigoDaUrl, versaoValida, interpretar, envelope,
+    ticketValido, sidDoTicket, impressaoDoSdp, codigoVerificacao, compromisso, nonceValido, compromissoValido,
+    codigoConfirmado, SUBPROTOCOLO, subprotocolos };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else raiz.RegrasRemoto = api;
 })(typeof window !== "undefined" ? window : globalThis);

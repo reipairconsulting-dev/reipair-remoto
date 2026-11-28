@@ -19,3 +19,6 @@ func (avisoLog) Atualizar(ativo, controle bool) {
 
 // confirmarControleLocal: sem janela nativa fora do Windows, nunca autoriza.
 func confirmarControleLocal() bool { return false }
+
+// confirmarCodigoLocal: sem janela nativa fora do Windows, nunca confirma.
+func confirmarCodigoLocal(string) bool { return false }

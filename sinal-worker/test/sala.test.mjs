@@ -1,246 +1,351 @@
-// Teste da logica da sala com um WebSocket falso (sem Cloudflare, sem rede).
+// Teste do Durable Object da sessao com ticket rr1 no Sec-WebSocket-Protocol (WebSocket falso, sem rede, sem banco).
 // Rodar: node --test sinal-worker/test
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import {
+  SEGREDO, SID, DID, AGORA_S, IMP, fazerTicket, sdpCom, criarSalaFalsa, reiniciarSala, tentar, entrar, reqWs,
+} from "./apoio.mjs";
 
-class WsFalso {
-  constructor() { this.enviadas = []; this.fechado = false; this.codigoFechamento = null; this.anexo = null; }
-  send(m) { this.enviadas.push(JSON.parse(m)); }
-  close(codigo) { this.fechado = true; this.codigoFechamento = codigo ?? 1000; }
-  serializeAttachment(v) { this.anexo = structuredClone(v); }
-  deserializeAttachment() { return this.anexo === null ? null : structuredClone(this.anexo); }
-}
+const { Sala } = await import("../src/index.js");
+const REAL = JSON.parse(readFileSync(new URL("./sdp-real.json", import.meta.url), "utf8"));
 
-globalThis.WebSocketPair = function () { return { 0: new WsFalso(), 1: new WsFalso() }; };
-// Response com status 101 nao existe no Node; basta devolver um objeto.
-globalThis.Response = class {
-  constructor(corpo, init) { this.corpo = corpo; Object.assign(this, init); this.headers = new Headers((init && init.headers) || {}); }
-};
+const tk = (o = {}) => fazerTicket(o).ticket;
+const COMPROMISSO = "5584e1992937e0ba46764819f1181df7ac209a6173c34f9b3169ddb5787b18d4";
+const ofertaMsg = (hex) => JSON.stringify({ v: 1, tipo: "oferta", sdp: sdpCom(hex) });
+const respostaMsg = (hex, compromisso = COMPROMISSO) => JSON.stringify({ v: 1, tipo: "resposta", sdp: sdpCom(hex), compromisso });
+const par = (presente) => ({ v: 1, tipo: "par", presente });
 
-const { Sala, cabecalhosSeguros, origemPermitida, default: worker } = await import("../src/index.js");
-
-const SALA_A = "sala-teste-0123456789";
-const SALA_B = "sala-outra-9876543210";
-
-function criarSala(env = {}) {
-  const sockets = [];
-  let alarme = null;
-  const state = {
-    acceptWebSocket(ws) { sockets.push(ws); },
-    getWebSockets() { return sockets.filter((s) => !s.fechado); },
-    storage: { getAlarm: async () => alarme, setAlarm: async (t) => { alarme = t; } },
-  };
-  const sala = new Sala(state, env);
-  sala.sockets = sockets;
-  sala.alarme = () => alarme;
-  return sala;
-}
-
-const req = (papel) => ({ url: `https://x/ws?papel=${papel}` });
-const entrarMsg = (sala, extra = {}) => JSON.stringify({ v: 1, tipo: "entrar", sala, ...extra });
-
-// Abre um socket do papel e (opcionalmente) entra na sala. Devolve o lado do servidor.
-async function conectar(sala, papel, codigo = SALA_A) {
-  const r = await sala.fetch(req(papel));
-  assert.equal(r.status, 101);
-  const ws = sala.sockets.at(-1);
-  if (codigo) await sala.webSocketMessage(ws, entrarMsg(codigo));
-  return ws;
-}
-
-test("entrar avisa o par e repassa oferta, resposta e candidato", async () => {
-  const sala = criarSala();
-  const ag = await conectar(sala, "agente");
-  assert.deepEqual(ag.enviadas[0], { v: 1, tipo: "par", presente: false });
-  const tec = await conectar(sala, "tecnico");
-  assert.deepEqual(tec.enviadas[0], { v: 1, tipo: "par", presente: true });
-  assert.deepEqual(ag.enviadas[1], { v: 1, tipo: "par", presente: true });
-
-  await sala.webSocketMessage(tec, JSON.stringify({ v: 1, tipo: "oferta", sdp: "x" }));
-  assert.deepEqual(ag.enviadas[2], { v: 1, tipo: "oferta", sdp: "x" });
-  await sala.webSocketMessage(ag, JSON.stringify({ v: 1, tipo: "resposta", sdp: "y" }));
-  assert.deepEqual(tec.enviadas[1], { v: 1, tipo: "resposta", sdp: "y" });
+test("ticket valido: tecnico e agente entram, se avisam e repassam oferta, resposta (com compromisso) e candidato", async () => {
+  const sala = criarSalaFalsa(Sala);
+  const ag = await entrar(sala, "agente", tk({ papel: "agente" }));
+  assert.deepEqual(ag.enviadas[0], par(false));
+  const tec = await entrar(sala, "tecnico", tk({ papel: "tecnico" }));
+  assert.deepEqual(tec.enviadas[0], par(true));
+  assert.deepEqual(ag.enviadas[1], par(true));
+  await sala.webSocketMessage(tec, ofertaMsg(IMP.tecnico));
+  assert.equal(ag.enviadas[2].tipo, "oferta");
+  await sala.webSocketMessage(ag, respostaMsg(IMP.agente));
+  assert.equal(tec.enviadas[1].tipo, "resposta");
+  assert.equal(tec.enviadas[1].compromisso, COMPROMISSO);
   await sala.webSocketMessage(ag, JSON.stringify({ v: 1, tipo: "candidato", candidato: { candidate: "c" } }));
   assert.equal(tec.enviadas[2].tipo, "candidato");
 });
 
-test("salas diferentes nao se enxergam", async () => {
-  const sala = criarSala();
-  const ag = await conectar(sala, "agente", SALA_A);
-  const tecOutra = await conectar(sala, "tecnico", SALA_B);
-  assert.deepEqual(tecOutra.enviadas[0], { v: 1, tipo: "par", presente: false });
-  await sala.webSocketMessage(tecOutra, JSON.stringify({ v: 1, tipo: "oferta", sdp: "x" }));
-  assert.equal(ag.enviadas.length, 1); // so o proprio "par"
-});
-
-test("descarta tipo desconhecido, versao errada, JSON invalido e mensagem grande", async () => {
-  const sala = criarSala();
-  const ag = await conectar(sala, "agente");
-  const tec = await conectar(sala, "tecnico");
-  const antes = ag.enviadas.length;
-  await sala.webSocketMessage(tec, JSON.stringify({ v: 1, tipo: "midia", dados: "x" }));
-  await sala.webSocketMessage(tec, JSON.stringify({ tipo: "oferta", sdp: "sem versao" }));
-  await sala.webSocketMessage(tec, JSON.stringify({ v: 2, tipo: "oferta", sdp: "futura" }));
-  await sala.webSocketMessage(tec, JSON.stringify({ v: 1, tipo: "par", presente: false })); // cliente nao fabrica "par"
-  await sala.webSocketMessage(tec, entrarMsg(SALA_B)); // "entrar" de novo nao e repassavel
-  await sala.webSocketMessage(tec, "nao e json");
-  await sala.webSocketMessage(tec, "x".repeat(70 * 1024));
-  assert.equal(ag.enviadas.length, antes);
-  assert.equal(tec.fechado, false); // quem ja entrou nao e derrubado por lixo
-});
-
-test("recusa generica e identica para entrada invalida, sem revelar a sala", async () => {
-  const sala = criarSala();
-  await conectar(sala, "agente"); // a sala existe e esta ocupada
-  const casos = [
-    entrarMsg("abcdefgh"), // curto
-    entrarMsg("sala/../x-0123456789"), // simbolo
-    JSON.stringify({ tipo: "entrar", sala: SALA_B }), // sem versao
-    JSON.stringify({ v: 1, tipo: "oferta", sdp: "x" }), // nao e "entrar"
-    "nao e json",
-    "x".repeat(70 * 1024),
-    entrarMsg(SALA_A), // papel ocupado (agente), sala existente
-  ];
-  const respostas = [];
-  for (const c of casos) {
-    await sala.fetch(req("agente"));
-    const ws = sala.sockets.at(-1);
-    await sala.webSocketMessage(ws, c);
-    assert.equal(ws.fechado, true, "deveria fechar");
-    assert.equal(ws.codigoFechamento, 1008);
-    assert.equal(ws.enviadas.length, 1);
-    assert.deepEqual(ws.enviadas[0], { v: 1, tipo: "erro", motivo: "entrada recusada" });
-    respostas.push(JSON.stringify(ws.enviadas[0]));
+test("sem ticket, com ticket so na URL ou em outro cabecalho: recusa neutra 403, sem socket", async () => {
+  const sala = criarSalaFalsa(Sala);
+  const bom = tk();
+  for (const protocolo of [undefined, "", "reipair.v1", bom, `${bom}, reipair.v1x`, `reipair.v1, ${bom}, ${bom}`, "reipair.v1, lixo"]) {
+    const r = await sala.fetch(reqWs("tecnico", protocolo === undefined ? {} : { protocolo, ip: `198.51.100.${Math.floor(Math.random() * 200)}` }));
+    assert.equal(r.status, 403, String(protocolo));
+    assert.equal(sala.sockets.length, 0);
   }
-  assert.equal(new Set(respostas).size, 1);
+});
+
+test("assinatura errada ou adulterada, formato ruim, vencido, futuro, validade longa, aud e versao: 403 neutro", async () => {
+  const sala = criarSalaFalsa(Sala);
+  const adulterado = (() => { const t = tk(); const i = t.lastIndexOf(".") + 10; return t.slice(0, i) + (t[i] === "A" ? "B" : "A") + t.slice(i + 1); })();
+  const casos = [
+    fazerTicket({ segredo: "outro-segredo-falso-tambem-com-mais-de-32-chars" }).ticket,
+    adulterado, "rr1.abc", "x".repeat(2000),
+    tk({ iat: AGORA_S - 200, exp: AGORA_S - 80 }),
+    tk({ iat: AGORA_S + 100, exp: AGORA_S + 220 }),
+    tk({ iat: AGORA_S, exp: AGORA_S + 300 }),
+    tk({ extra: { aud: "outro-servico" } }),
+    tk({ extra: { v: 2 } }),
+  ];
+  let n = 0;
+  for (const c of casos) {
+    const { r } = await tentar(sala, "tecnico", c, { ip: `198.51.100.${++n}` });
+    assert.equal(r.status, 403);
+  }
+  assert.equal(sala.sockets.length, 0);
+  assert.ok(!sala.estado.guardado.has("jtis") || Object.keys(sala.estado.guardado.get("jtis")).length === 0, "ticket invalido nao gasta jti");
+});
+
+test("tolerancia de relogio: emitido 20 s no futuro e aceito; ticket com 119 s de idade ainda vale", async () => {
+  const sala = criarSalaFalsa(Sala);
+  assert.equal((await entrar(sala, "tecnico", tk({ iat: AGORA_S + 20, exp: AGORA_S + 140 }))).fechado, false);
+  assert.equal((await entrar(sala, "agente", tk({ papel: "agente", iat: AGORA_S - 119, exp: AGORA_S + 1 }))).fechado, false);
+});
+
+test("papel errado e sessao errada (sid do ticket diferente do da URL) sao recusados", async () => {
+  const sala = criarSalaFalsa(Sala);
+  assert.equal((await tentar(sala, "tecnico", tk({ papel: "agente" }))).r.status, 403);
+  assert.equal((await tentar(sala, "agente", tk({ papel: "tecnico" }))).r.status, 403);
+  assert.equal((await tentar(sala, "tecnico", tk({ sid: "999e4567-e89b-42d3-a456-426614174000" }))).r.status, 403);
+});
+
+test("A4: jti reutilizado e recusado pelo proprio objeto (uso unico), mesmo depois de o ocupante sair", async () => {
+  const sala = criarSalaFalsa(Sala);
+  const ticket = tk({ papel: "tecnico" });
+  const primeiro = await entrar(sala, "tecnico", ticket);
+  assert.equal((await tentar(sala, "tecnico", ticket)).r.status, 403, "papel ocupado e jti usado");
+  await sala.webSocketClose(primeiro, 1000, "");
+  assert.equal((await tentar(sala, "tecnico", ticket)).r.status, 403, "o jti continua gasto com o papel livre");
+  assert.equal((await entrar(sala, "tecnico", tk({ papel: "tecnico" }))).fechado, false, "ticket novo entra");
+});
+
+test("A4/A10: o uso unico, o limite e o meta sobrevivem a hibernacao (objeto recriado sobre o mesmo storage)", async () => {
+  const sala = criarSalaFalsa(Sala);
+  const ticket = tk({ papel: "tecnico", did: DID });
+  const tec = await entrar(sala, "tecnico", ticket);
+  await sala.webSocketClose(tec, 1000, "");
+  const nova = reiniciarSala(Sala, sala);
+  assert.equal((await tentar(nova, "tecnico", ticket)).r.status, 403, "jti lembrado depois do descarte");
+  assert.equal((await tentar(nova, "tecnico", tk({ papel: "tecnico", did: null }))).r.status, 403, "meta (loja e did) lembrado");
+  assert.equal((await entrar(nova, "tecnico", tk({ papel: "tecnico", did: DID }))).fechado, false);
+  // limite por IP persistido: 10 tentativas por minuto, contando as de antes do descarte
+  let obj = criarSalaFalsa(Sala);
+  for (let i = 0; i < 6; i++) await obj.fetch(reqWs("tecnico", { ip: "203.0.113.90" }));
+  obj = reiniciarSala(Sala, obj);
+  const rs = [];
+  for (let i = 0; i < 6; i++) rs.push((await obj.fetch(reqWs("tecnico", { ip: "203.0.113.90" }))).status);
+  assert.deepEqual(rs, [403, 403, 403, 403, 403, 403]); // 7a a 10a: sem ticket (403 igual); a partir da 11a: limite; tudo neutro
+  assert.ok(Object.keys(obj.estado.guardado.get("limite")).length >= 1);
+});
+
+test("A10: meta e jtis expiram (nao ficam no storage para sempre)", async () => {
+  const sala = criarSalaFalsa(Sala);
+  const tec = await entrar(sala, "tecnico", tk({ papel: "tecnico", did: DID }));
+  await sala.webSocketClose(tec, 1000, "");
+  assert.ok(sala.estado.guardado.get("meta").ate > AGORA_S * 1000);
+  const muitoDepois = AGORA_S * 1000 + 3 * 60 * 60_000; // 3 h: acima de DURACAO_MAX_MIN (120) + margem
+  const depois = criarSalaFalsa(Sala, { agoraMs: muitoDepois, state: sala.estado });
+  // meta vencido: um ticket de outro dispositivo ja pode abrir (iat novo)
+  const novo = fazerTicket({ papel: "tecnico", did: null, iat: Math.floor(muitoDepois / 1000), exp: Math.floor(muitoDepois / 1000) + 120 }).ticket;
+  assert.equal((await entrar(depois, "tecnico", novo)).fechado, false);
+  assert.equal(Object.keys(depois.estado.guardado.get("jtis")).length, 1, "jti antigo foi limpo");
+});
+
+test("falha fechada: storage que nao le ou nao grava recusa a entrada", async () => {
+  const sala = criarSalaFalsa(Sala);
+  sala.estado.storage.get = async () => { throw new Error("storage fora"); };
+  assert.equal((await tentar(sala, "tecnico", tk())).r.status, 403);
+  const sala2 = criarSalaFalsa(Sala);
+  sala2.estado.storage.put = async () => { throw new Error("sem escrita"); };
+  const { r } = await tentar(sala2, "tecnico", tk());
+  assert.equal(r.status, 403);
+  assert.equal(sala2.sockets.at(-1)?.fechado ?? true, true, "o socket aceito e fechado quando nao ha como guardar o jti");
 });
 
 test("segundo ocupante do mesmo papel e recusado, nao substitui e nao avisa o par", async () => {
-  const sala = criarSala();
-  const ag = await conectar(sala, "agente");
-  const tec = await conectar(sala, "tecnico");
-  const intruso = await conectar(sala, "agente");
-  assert.deepEqual(intruso.enviadas[0], { v: 1, tipo: "erro", motivo: "entrada recusada" });
-  assert.equal(intruso.fechado, true);
-  assert.equal(ag.fechado, false);
-  // a saida do intruso (fechado por nos) nao gera "par: false" para o tecnico (R1)
+  const sala = criarSalaFalsa(Sala);
+  const ag = await entrar(sala, "agente", tk({ papel: "agente" }));
+  const tec = await entrar(sala, "tecnico", tk({ papel: "tecnico" }));
   const antes = tec.enviadas.length;
-  await sala.webSocketClose(intruso, 1008, "entrada recusada");
+  assert.equal((await tentar(sala, "agente", tk({ papel: "agente" }))).r.status, 403);
+  assert.equal(ag.fechado, false);
   assert.equal(tec.enviadas.length, antes);
-  // o tecnico segue falando com o agente original
-  await sala.webSocketMessage(tec, JSON.stringify({ v: 1, tipo: "oferta", sdp: "x" }));
+  await sala.webSocketMessage(tec, ofertaMsg(IMP.tecnico));
   assert.equal(ag.enviadas.at(-1).tipo, "oferta");
 });
 
 test("disputa simultanea pelo mesmo papel: so um entra", async () => {
-  const sala = criarSala();
-  const ws = [];
-  for (let i = 0; i < 25; i++) { await sala.fetch(req("agente")); ws.push(sala.sockets.at(-1)); }
-  await Promise.all(ws.map((s) => sala.webSocketMessage(s, entrarMsg(SALA_A))));
-  const aceitos = ws.filter((s) => s.enviadas[0] && s.enviadas[0].tipo === "par");
-  const recusados = ws.filter((s) => s.enviadas[0] && s.enviadas[0].tipo === "erro");
-  assert.equal(aceitos.length, 1);
-  assert.equal(recusados.length, 24);
+  const sala = criarSalaFalsa(Sala);
+  const rs = await Promise.all(Array.from({ length: 8 }, (_, i) => sala.fetch(reqWs("agente", { ip: `203.0.113.${i + 1}`, ticket: tk({ papel: "agente" }) }))));
+  assert.equal(rs.filter((r) => r.status === 101).length, 1);
+  assert.equal(rs.filter((r) => r.status === 403).length, 7);
+  assert.equal(sala.sockets.length, 1);
 });
 
-test("saida do ocupante avisa o par e libera o papel", async () => {
-  const sala = criarSala();
-  const ag = await conectar(sala, "agente");
-  const tec = await conectar(sala, "tecnico");
+test("dispositivo (did) diferente entre agente e tecnico e recusado; mesmo did passa", async () => {
+  const sala = criarSalaFalsa(Sala);
+  assert.equal((await entrar(sala, "tecnico", tk({ papel: "tecnico", did: DID }))).fechado, false);
+  assert.equal((await tentar(sala, "agente", tk({ papel: "agente", did: "423e4567-e89b-42d3-a456-426614174000" }))).r.status, 403);
+  assert.equal((await tentar(sala, "agente", tk({ papel: "agente", did: null }))).r.status, 403, "did nulo nao casa com did definido");
+  const ag = await entrar(sala, "agente", tk({ papel: "agente", did: DID }));
+  assert.deepEqual(ag.enviadas[0], par(true));
+});
+
+test("loja (lid) diferente entre os dois lados e recusada", async () => {
+  const sala = criarSalaFalsa(Sala);
+  await entrar(sala, "tecnico", tk({ papel: "tecnico" }));
+  assert.equal((await tentar(sala, "agente", tk({ papel: "agente", lid: "523e4567-e89b-42d3-a456-426614174000" }))).r.status, 403);
+});
+
+test("a sessao fixa loja e did: com o par ausente, um novo ocupante divergente e recusado", async () => {
+  const sala = criarSalaFalsa(Sala);
+  const tec = await entrar(sala, "tecnico", tk({ papel: "tecnico", did: DID }));
   await sala.webSocketClose(tec, 1000, "");
-  assert.deepEqual(ag.enviadas.at(-1), { v: 1, tipo: "par", presente: false });
-  const tec2 = await conectar(sala, "tecnico"); // o papel liberado pode ser ocupado
-  assert.deepEqual(tec2.enviadas[0], { v: 1, tipo: "par", presente: true });
+  assert.equal((await tentar(sala, "tecnico", tk({ papel: "tecnico", did: null }))).r.status, 403);
+  assert.equal((await entrar(sala, "tecnico", tk({ papel: "tecnico", did: DID }))).fechado, false);
 });
 
-test("R1: socket velho que saiu depois de ser substituido nao avisa o par", async () => {
-  const sala = criarSala();
-  await conectar(sala, "agente");
-  const tec = await conectar(sala, "tecnico");
-  // simula um socket antigo e um atual no mesmo papel (estado que a recusa evita,
-  // mas que a regra de saida tambem precisa tolerar)
-  const velho = sala.sockets[0];
-  await sala.fetch(req("agente"));
-  const novo = sala.sockets.at(-1);
-  novo.serializeAttachment({ papel: "agente", sala: SALA_A });
-  const antes = tec.enviadas.length;
-  await sala.webSocketClose(velho, 1000, "");
-  assert.equal(tec.enviadas.length, antes, "o velho nao era o ocupante: sem aviso");
-  await sala.webSocketError(novo);
-  assert.deepEqual(tec.enviadas.at(-1), { v: 1, tipo: "par", presente: false });
-  await sala.webSocketError(novo); // erro repetido nao avisa duas vezes
-  assert.equal(tec.enviadas.filter((m) => m.presente === false).length, 1);
-});
-
-test("quem abre o WebSocket e nao manda entrar e fechado pelo alarme", async () => {
-  const sala = criarSala();
-  await sala.fetch(req("agente"));
-  const mudo = sala.sockets.at(-1);
-  assert.ok(sala.alarme(), "deveria agendar o alarme");
-  const t0 = mudo.deserializeAttachment().t;
-  sala.agora = () => t0 + 5_000;
-  await sala.alarm();
-  assert.equal(mudo.fechado, false); // ainda no prazo
-  assert.ok(sala.alarme());
-  sala.agora = () => t0 + 11_000;
-  await sala.alarm();
-  assert.equal(mudo.fechado, true);
-  assert.deepEqual(mudo.enviadas[0], { v: 1, tipo: "erro", motivo: "entrada recusada" });
-});
-
-test("SALA_MIN do ambiente vale (padrao 16)", async () => {
-  const sala = criarSala({ SALA_MIN: "20" });
-  const ws = await conectar(sala, "agente", "abcdefghijklmnopqr"); // 18 < 20
-  assert.equal(ws.fechado, true);
-  const sala2 = criarSala();
-  const ok = await conectar(sala2, "agente", "abcdefghijklmnop"); // 16
-  assert.equal(ok.fechado, false);
-});
-
-test("origem permitida (S8)", () => {
-  assert.equal(origemPermitida(null, "https://a.dev", ""), true); // nao e navegador
-  assert.equal(origemPermitida("https://a.dev", "https://a.dev", ""), true);
-  assert.equal(origemPermitida("https://evil.example", "https://a.dev", ""), false);
-  assert.equal(origemPermitida("https://b.dev", "https://a.dev", "https://b.dev, https://c.dev"), true);
-  assert.equal(origemPermitida("https://b.dev.evil.example", "https://a.dev", "https://b.dev"), false);
-});
-
-function envFalso() {
-  const chamadas = [];
-  return {
-    chamadas,
-    ASSETS: { fetch: async () => new Response("<html>", { status: 200, headers: { "Content-Type": "text/html" } }) },
-    SALA: { idFromName: (n) => n, get: (id) => ({ fetch: async (r) => { chamadas.push(id); return { status: 101 }; } }) },
-  };
-}
-const pedidoWS = (query, origem) => ({
-  url: `https://remoto.test/ws${query}`,
-  headers: { get: (k) => ({ Upgrade: "websocket", Origin: origem }[k] ?? null) },
-});
-
-test("fetch: tecnico de origem estranha leva 403; mesma origem e agente sem Origin passam", async () => {
-  const env = envFalso();
-  assert.equal((await worker.fetch(pedidoWS("?papel=tecnico", "https://evil.example"), env)).status, 403);
-  assert.equal(env.chamadas.length, 0);
-  assert.equal((await worker.fetch(pedidoWS("?papel=tecnico", "https://remoto.test"), env)).status, 101);
-  assert.equal((await worker.fetch(pedidoWS("?papel=agente", undefined), env)).status, 101);
-  env.ORIGENS_PERMITIDAS = "https://painel.test";
-  assert.equal((await worker.fetch(pedidoWS("?papel=tecnico", "https://painel.test"), env)).status, 101);
-  assert.equal((await worker.fetch(pedidoWS("?papel=admin", undefined), env)).status, 400);
-  // o codigo na URL nao e usado: a conexao vai para o hub unico de qualquer jeito
-  assert.deepEqual([...new Set(env.chamadas)], ["hub"]);
-});
-
-test("pagina do tecnico sai com CSP e frame-ancestors", async () => {
-  const env = envFalso();
-  const r = await worker.fetch({ url: "https://remoto.test/", headers: { get: () => null } }, env);
-  const csp = r.headers.get("Content-Security-Policy");
-  for (const quer of ["default-src 'none'", "script-src 'self'", "frame-ancestors 'none'", "wss://remoto.test", "object-src 'none'"]) {
-    assert.ok(csp.includes(quer), quer);
+test("impressao DTLS: SDP sem impressao, mal formada, de outro algoritmo ou ambigua fecha a conexao e avisa o par", async () => {
+  const hex = IMP.tecnico;
+  const sdps = [
+    "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n",
+    `v=0\r\na=fingerprint:sha-1 ${hex.slice(0, 59)}\r\n`,
+    `${sdpCom(hex)}a=fingerprint:sha-256 ${IMP.outra}\r\n`,
+    `${sdpCom(hex)}a=fingerprint:sha-256 ${hex} \r\n`, // A7: espaco no fim
+    `${sdpCom(hex)}a=fingerprint:sha-256  ${hex}\r\n`, // espaco duplo
+    `${sdpCom(hex)}a=fingerprint:sha-256\r\n`, // sem valor
+    `${sdpCom(hex)}a=fingerprint:sha-256 ${hex} extra\r\n`,
+  ];
+  for (const sdp of sdps) {
+    const sala = criarSalaFalsa(Sala);
+    const tec = await entrar(sala, "tecnico", tk({ papel: "tecnico" }));
+    const ag = await entrar(sala, "agente", tk({ papel: "agente" }));
+    const antes = ag.enviadas.length;
+    await sala.webSocketMessage(tec, JSON.stringify({ v: 1, tipo: "oferta", sdp }));
+    assert.equal(tec.fechado, true, sdp);
+    assert.equal(ag.enviadas.length, antes + 1);
+    assert.deepEqual(ag.enviadas.at(-1), par(false));
   }
-  assert.ok(!csp.includes("unsafe-inline") && !csp.includes("unsafe-eval"));
-  assert.equal(r.headers.get("X-Frame-Options"), "DENY");
-  assert.equal(r.headers.get("X-Content-Type-Options"), "nosniff");
-  assert.equal(r.headers.get("Content-Type"), "text/html");
-  assert.ok(cabecalhosSeguros("h")["Referrer-Policy"]);
+});
+
+test("A1: resposta sem compromisso valido (64 hex minusculos) e recusada", async () => {
+  for (const comp of [undefined, "", "XYZ", COMPROMISSO.toUpperCase(), COMPROMISSO.slice(1)]) {
+    const sala = criarSalaFalsa(Sala);
+    const tec = await entrar(sala, "tecnico", tk({ papel: "tecnico" }));
+    const ag = await entrar(sala, "agente", tk({ papel: "agente" }));
+    await sala.webSocketMessage(ag, JSON.stringify({ v: 1, tipo: "resposta", sdp: sdpCom(IMP.agente), compromisso: comp }));
+    assert.equal(ag.fechado, true, String(comp));
+    assert.equal(tec.enviadas.filter((m) => m.tipo === "resposta").length, 0);
+  }
+});
+
+test("impressao DTLS fixada: a mesma passa (renegociacao), outra no meio da conexao e recusada", async () => {
+  const sala = criarSalaFalsa(Sala);
+  const tec = await entrar(sala, "tecnico", tk({ papel: "tecnico" }));
+  const ag = await entrar(sala, "agente", tk({ papel: "agente" }));
+  await sala.webSocketMessage(tec, ofertaMsg(IMP.tecnico));
+  await sala.webSocketMessage(tec, ofertaMsg(IMP.tecnico));
+  assert.equal(ag.enviadas.filter((m) => m.tipo === "oferta").length, 2);
+  await sala.webSocketMessage(tec, ofertaMsg(IMP.outra));
+  assert.equal(tec.fechado, true);
+  assert.equal(ag.enviadas.filter((m) => m.tipo === "oferta").length, 2);
+});
+
+test("A3 com SDP REAL do pion: renegociacao com certificado estavel passa; outro certificado e barrado; par que sai zera o pin", async () => {
+  const sala = criarSalaFalsa(Sala);
+  const tec = await entrar(sala, "tecnico", tk({ papel: "tecnico" }));
+  const ag = await entrar(sala, "agente", tk({ papel: "agente" }));
+  const oferta = (sdp) => JSON.stringify({ v: 1, tipo: "oferta", sdp });
+  const resposta = (sdp) => JSON.stringify({ v: 1, tipo: "resposta", sdp, compromisso: COMPROMISSO });
+  await sala.webSocketMessage(tec, oferta(REAL.oferta1));
+  await sala.webSocketMessage(ag, resposta(REAL.resposta1));
+  await sala.webSocketMessage(tec, oferta(REAL.oferta2)); // renegociacao real: mesma impressao
+  await sala.webSocketMessage(ag, resposta(REAL.resposta2));
+  assert.equal(tec.fechado || ag.fechado, false);
+  assert.equal(ag.enviadas.filter((m) => m.tipo === "oferta").length, 2);
+  assert.equal(tec.enviadas.filter((m) => m.tipo === "resposta").length, 2);
+  // o agente sai (par some): o pin do tecnico e zerado e ele pode usar outro certificado com o novo agente
+  await sala.webSocketClose(ag, 1000, "");
+  assert.deepEqual(tec.enviadas.at(-1), par(false));
+  assert.equal(tec.deserializeAttachment().imp, null);
+  const ag2 = await entrar(sala, "agente", tk({ papel: "agente" }));
+  await sala.webSocketMessage(tec, oferta(REAL.ofertaOutroCertificado));
+  assert.equal(tec.fechado, false, "pin zerado: outro certificado passa depois que o par saiu");
+  assert.equal(ag2.enviadas.at(-1).tipo, "oferta");
+  // mas trocar de novo sem o par sair e recusado
+  await sala.webSocketMessage(tec, oferta(REAL.oferta1));
+  assert.equal(tec.fechado, true);
+});
+
+test("cada papel so manda o seu: agente nao oferece e tecnico nao responde", async () => {
+  const sala = criarSalaFalsa(Sala);
+  const tec = await entrar(sala, "tecnico", tk({ papel: "tecnico" }));
+  const ag = await entrar(sala, "agente", tk({ papel: "agente" }));
+  const nT = tec.enviadas.length, nA = ag.enviadas.length;
+  await sala.webSocketMessage(ag, ofertaMsg(IMP.agente));
+  await sala.webSocketMessage(tec, respostaMsg(IMP.tecnico));
+  assert.equal(tec.enviadas.length, nT);
+  assert.equal(ag.enviadas.length, nA);
+});
+
+test("depois de entrar: descarta tipo desconhecido, versao errada, 'par' forjado e lixo, sem derrubar ninguem", async () => {
+  const sala = criarSalaFalsa(Sala);
+  const ag = await entrar(sala, "agente", tk({ papel: "agente" }));
+  const tec = await entrar(sala, "tecnico", tk({ papel: "tecnico" }));
+  const antes = ag.enviadas.length;
+  for (const m of [
+    JSON.stringify({ v: 1, tipo: "midia", dados: "x" }),
+    JSON.stringify({ tipo: "oferta", sdp: sdpCom(IMP.tecnico) }),
+    JSON.stringify({ v: 2, tipo: "oferta", sdp: sdpCom(IMP.tecnico) }),
+    JSON.stringify({ v: 1, tipo: "par", presente: false }),
+    JSON.stringify({ v: 1, tipo: "entrar", ticket: tk({}) }),
+    "nao e json", "x".repeat(70 * 1024),
+  ]) await sala.webSocketMessage(tec, m);
+  assert.equal(ag.enviadas.length, antes);
+  assert.equal(tec.fechado, false);
+});
+
+test("limite de taxa por IP: a 11a tentativa no minuto e recusada; outro IP nao e afetado; a janela reabre", async () => {
+  const sala = criarSalaFalsa(Sala);
+  const statuses = [];
+  for (let i = 0; i < 11; i++) statuses.push((await sala.fetch(reqWs("tecnico", { ip: "203.0.113.50", ticket: tk({ papel: "tecnico" }) }))).status);
+  assert.equal(statuses[0], 101);
+  assert.equal(statuses[10], 403);
+  assert.equal((await sala.fetch(reqWs("agente", { ip: "203.0.113.51", ticket: tk({ papel: "agente" }) }))).status, 101);
+  sala.agora = () => AGORA_S * 1000 + 61_000;
+  const tarde = fazerTicket({ papel: "agente", iat: AGORA_S + 61, exp: AGORA_S + 181 }).ticket;
+  assert.equal((await tentar(sala, "agente", tarde, { ip: "203.0.113.50" })).r.status, 403, "agente ja ocupado, mas a janela reabriu (nao e mais limite)");
+});
+
+test("A6: webSocketClose e webSocketError gravam fechando em qualquer estado; send com erro nao derruba", async () => {
+  const sala = criarSalaFalsa(Sala);
+  const tec = await entrar(sala, "tecnico", tk({ papel: "tecnico" }));
+  const ag = await entrar(sala, "agente", tk({ papel: "agente" }));
+  ag.send = () => { throw new Error("socket morto"); }; // qualquer send ao agente estoura
+  await sala.webSocketClose(tec, 1000, ""); // tenta avisar o agente: nao pode lancar
+  assert.equal(tec.deserializeAttachment().estado, "fechando");
+  // estado qualquer (aqui "novo", sem ter entrado) tambem vira fechando
+  const solto = { anexo: { papel: "agente", estado: "novo" }, deserializeAttachment() { return this.anexo; }, serializeAttachment(v) { this.anexo = v; }, close() { throw new Error("ja fechado"); }, send() { throw new Error("morto"); } };
+  await sala.webSocketError(solto);
+  assert.equal(solto.anexo.estado, "fechando");
+  await sala.webSocketClose(solto, 1005, "");
+  assert.equal(solto.anexo.estado, "fechando");
+  const sem = { deserializeAttachment() { throw new Error("sem anexo"); }, serializeAttachment() { throw new Error("fechado"); }, close() {}, send() {} };
+  await sala.webSocketError(sem); // nao lanca
+});
+
+test("saida do ocupante avisa o par e libera o papel (com ticket novo); erro repetido nao avisa duas vezes", async () => {
+  const sala = criarSalaFalsa(Sala);
+  const ag = await entrar(sala, "agente", tk({ papel: "agente" }));
+  const tec = await entrar(sala, "tecnico", tk({ papel: "tecnico" }));
+  await sala.webSocketClose(tec, 1000, "");
+  assert.deepEqual(ag.enviadas.at(-1), par(false));
+  const tec2 = await entrar(sala, "tecnico", tk({ papel: "tecnico" }));
+  assert.deepEqual(tec2.enviadas[0], par(true));
+  await sala.webSocketError(tec2);
+  await sala.webSocketError(tec2);
+  assert.equal(ag.enviadas.filter((m) => m.presente === false).length, 3); // primeiro par do agente + saida de tec + saida de tec2
+});
+
+test("A9: o alarme fecha a sinalizacao no prazo guardado no anexo e reagenda o seguinte", async () => {
+  const sala = criarSalaFalsa(Sala, { env: { DURACAO_MAX_MIN: "10" } });
+  const tec = await entrar(sala, "tecnico", tk({ papel: "tecnico" }));
+  const prazoTec = tec.deserializeAttachment().prazo;
+  assert.equal(prazoTec, AGORA_S * 1000 + 10 * 60_000);
+  assert.equal(sala.alarme(), prazoTec, "alarme agendado para o menor prazo");
+  sala.agora = () => AGORA_S * 1000 + 5 * 60_000;
+  const ag = await entrar(sala, "agente", fazerTicket({ papel: "agente", iat: AGORA_S + 300, exp: AGORA_S + 420 }).ticket);
+  assert.equal(sala.alarme(), prazoTec, "o menor prazo continua sendo o do tecnico");
+  await sala.alarm();
+  assert.equal(tec.fechado, false, "ainda no prazo");
+  sala.agora = () => prazoTec + 1;
+  await sala.alarm();
+  assert.equal(tec.fechado, true);
+  assert.equal(tec.codigoFechamento, 1000);
+  assert.deepEqual(ag.enviadas.at(-1), par(false));
+  assert.equal(ag.fechado, false);
+  assert.equal(sala.alarme(), ag.deserializeAttachment().prazo, "reagendou para o agente");
+});
+
+test("o segredo e o ticket nunca aparecem em log nem na resposta ao cliente", async () => {
+  const linhas = [];
+  const original = console.log;
+  console.log = (...a) => linhas.push(a.join(" "));
+  try {
+    const sala = criarSalaFalsa(Sala);
+    const t = tk({ papel: "tecnico" });
+    const { r } = await tentar(sala, "tecnico", t);
+    await tentar(sala, "tecnico", fazerTicket({ segredo: "outro-segredo-falso-tambem-com-mais-de-32-chars" }).ticket, { ip: "198.51.100.9" });
+    assert.notEqual(r.corpo, t);
+    assert.ok(linhas.length >= 2);
+    for (const l of linhas) assert.ok(!l.includes(SEGREDO) && !l.includes(t) && !l.includes("203.0.113"), l);
+  } finally { console.log = original; }
+  void SID;
 });

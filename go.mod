@@ -22,20 +22,22 @@ require (
 	github.com/pion/transport/v5 v5.1.5 // indirect
 	github.com/pion/turn/v5 v5.1.3 // indirect
 	github.com/wlynxg/anet v0.0.5 // indirect
-	golang.org/x/crypto v0.48.0 // indirect
 	golang.org/x/net v0.50.0 // indirect
 	golang.org/x/time v0.14.0 // indirect
 )
 
 require (
 	github.com/gorilla/websocket v1.5.3
+	github.com/kardianos/service v1.3.0
 	github.com/kbinani/screenshot v0.0.0-20250624051815-089614a94018
 	github.com/kirides/go-d3d v1.0.1
 	github.com/pion/interceptor v0.1.51
 	github.com/pion/rtcp v1.2.20
 	github.com/pion/webrtc/v4 v4.2.29
 	github.com/reipair/reipair-remoto/protocolo v0.0.0
+	golang.org/x/crypto v0.48.0
 	golang.org/x/sys v0.50.0
+	golang.org/x/text v0.34.0
 )
 
 // Dominio puro em modulo proprio; o ReiPairSyS o consome por tag (2.3.65.6).

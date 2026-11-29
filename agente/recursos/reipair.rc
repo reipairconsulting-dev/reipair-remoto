@@ -1,0 +1,34 @@
+/* Recursos do Windows do ReiPair Remoto (icone e informacoes de versao). Compilado com windres (GNU binutils, gratuito e de codigo aberto) para
+ * ../rsrc_windows_amd64.syso; o Go liga esse arquivo sozinho no build para Windows. Regerar: scripts/gerar-recursos.sh. So ASCII neste arquivo. */
+#include <winver.h>
+
+1 ICON "reipair.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 0,3,1,0
+ PRODUCTVERSION 0,3,1,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "041604b0"
+    BEGIN
+      VALUE "CompanyName", "ReiPair"
+      VALUE "FileDescription", "ReiPair Remoto"
+      VALUE "FileVersion", "0.3.1.0"
+      VALUE "InternalName", "ReiPairRemoto"
+      VALUE "OriginalFilename", "ReiPairRemoto.exe"
+      VALUE "ProductName", "ReiPair Remoto"
+      VALUE "ProductVersion", "0.3.1.0"
+      VALUE "LegalCopyright", "ReiPair"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0416, 1200
+  END
+END

@@ -7,10 +7,13 @@ import (
 	"testing"
 )
 
-func montar(t *testing.T) string {
+func montar(t *testing.T, servico bool) string {
 	d := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(d, "licencas"), 0o755)
-	for n, c := range map[string]string{"agente.exe": "A", "reipair-servico.exe": "S", "LEIAME-cliente.txt": "L", "licencas/x.txt": "X", "licencas/a.txt": "A2"} {
+	arqs := map[string]string{"ReiPairRemoto.exe": "A"}
+	if servico {
+		arqs["reipair-servico.exe"] = "S"
+	}
+	for n, c := range arqs {
 		if err := os.WriteFile(filepath.Join(d, n), []byte(c), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -18,20 +21,27 @@ func montar(t *testing.T) string {
 	return d
 }
 
-func TestReleaseReproduzivel(t *testing.T) {
-	d := montar(t)
+func TestReleaseUmArquivoSoEReproduzivel(t *testing.T) {
+	d := montar(t, true)
 	if err := gerar(d); err != nil {
 		t.Fatal(err)
 	}
 	a, _ := os.ReadFile(filepath.Join(d, "SHA256SUMS.txt"))
-	// Mesmo conteudo, outra data de modificacao e outra pasta: mesmo hash.
-	d2 := montar(t)
-	_ = os.Chtimes(filepath.Join(d2, "agente.exe"), dataFixa.AddDate(1, 0, 0), dataFixa.AddDate(1, 0, 0))
+	d2 := montar(t, true)
 	if err := gerar(d2); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(filepath.Join(d2, "SHA256SUMS.txt"))
-	if string(a) != string(b) || strings.Count(string(a), "\n") != 3 {
-		t.Fatalf("hashes divergem:\n%s\n%s", a, b)
+	if string(a) != string(b) || strings.Count(string(a), "\n") != 2 || !strings.Contains(string(a), "  ReiPairRemoto.exe\n") {
+		t.Fatalf("hashes divergem ou formato errado:\n%s\n%s", a, b)
+	}
+	if _, err := os.Stat(filepath.Join(d, "ReiPairRemoto-agente.zip")); err == nil {
+		t.Fatal("nao deve gerar zip")
+	}
+}
+
+func TestReleaseSemOExeFalha(t *testing.T) {
+	if err := gerar(t.TempDir()); err == nil {
+		t.Fatal("sem ReiPairRemoto.exe deveria falhar")
 	}
 }

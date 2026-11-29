@@ -24,6 +24,11 @@ func abrirJanelaPrincipal() telaPrincipal {
 func (j *janelaConsole) Mostrar(id, estado string) {
 	fmt.Printf("ID deste computador: %s\n%s\n", id, estado)
 }
+func (j *janelaConsole) Aceitos(linhas []string) {
+	for _, l := range linhas {
+		fmt.Println("Ja acessou este computador:", l)
+	}
+}
 func (j *janelaConsole) Estado(estado string) { fmt.Println(estado) }
 func (j *janelaConsole) Fim() <-chan struct{} { return j.fim }
 func (j *janelaConsole) Fechar()              {}

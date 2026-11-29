@@ -20,12 +20,13 @@ import (
 // servidor e, quando chega um pedido ASSINADO pelo servidor, pergunta Aceitar/Recusar com a loja e o tecnico conferidos. Aceitou: entra na sessao ja
 // existente (WebRTC, codigo de verificacao, liberado, video) com as travas de sempre (faixa de aviso, controle numa segunda pergunta).
 
-const versaoPrograma = "0.3.0-r3"
+const versaoPrograma = "0.3.1-r3b"
 
 // telaPrincipal e a janela do programa (Win32 no Windows; console nos testes e fora dele).
 type telaPrincipal interface {
 	Mostrar(id, estado string)
 	Estado(estado string)
+	Aceitos(linhas []string) // lojas e tecnicos ja aceitos neste computador (aceitos.go)
 	Fim() <-chan struct{}
 	Fechar()
 }
@@ -110,6 +111,10 @@ func rodarComputador(c config) {
 		<-tela.Fim()
 		return
 	}
+	if !construcaoDeTeste {
+		configurarLog(pasta) // producao abre sem console (-H=windowsgui): o log vai para remoto.log (tamanho limitado)
+	}
+	tela.Aceitos(linhasAceitos(lerAceitos(pasta)))
 	chave, err := ChaveLocal(pasta, dispositivo.CofreDPAPIUsuario{})
 	if err != nil {
 		log.Printf("identidade: %v", err)
@@ -150,6 +155,9 @@ func rodarComputador(c config) {
 	}
 
 	at := &Atendedor{Comp: comp, Publicas: servidor.Publicas, Confirmar: confirmarPedidoLocal}
+	at.AoAceitar = func(p servidor.Pedido) {
+		tela.Aceitos(linhasAceitos(registrarAceito(pasta, p.Loja, p.Tecnico, time.Now())))
+	}
 	at.Iniciar = func(sessao, ticket string, controle bool) {
 		cfg := base
 		cfg.entrada = controle

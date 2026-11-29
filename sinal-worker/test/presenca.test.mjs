@@ -181,3 +181,21 @@ test("hmac interno: formato igual ao da Edge (carimbo, metodo, caminho e corpo s
   const esperado = createHmac("sha256", SEGREDO_INTERNO).update(`1800000000\nPOST\n/interno/pedido\n{"a":1}`).digest("hex");
   assert.equal(await assinarInterno(SEGREDO_INTERNO, 1800000000, "POST", "/interno/pedido", `{"a":1}`), esperado);
 });
+
+test("interno/estados (R3b): lote devolve online por uuid, aceita no maximo 30, recusa uuid invalido e HMAC errado", async () => {
+  const A = "aaaaaaaa-2222-4333-8444-555555555555";
+  const B = "bbbbbbbb-2222-4333-8444-555555555555";
+  const chamadas = [];
+  const env = envBorda();
+  env.PRES = { idFromName: (n) => n, get: (id) => ({ fetch: async (r) => { chamadas.push([id, r.url]); return { json: async () => ({ online: id === `pres:${A}` }) }; } }) };
+  const r = await worker.fetch(await internoReq("/interno/estados", { computadores: [A, B, A.toUpperCase()] }), env);
+  assert.equal(r.status, 200);
+  assert.deepEqual(JSON.parse(r.corpo), { estados: { [A]: true, [B]: false } });
+  assert.equal(chamadas.length, 2); // uuid repetido conta uma vez
+  assert.ok(chamadas.every((c) => c[1].endsWith("/interno/estado")));
+  const muitos = Array.from({ length: 31 }, () => randomUUID());
+  assert.equal((await worker.fetch(await internoReq("/interno/estados", { computadores: muitos }), env)).status, 400);
+  assert.equal((await worker.fetch(await internoReq("/interno/estados", { computadores: ["482915303"] }), env)).status, 400);
+  assert.equal((await worker.fetch(await internoReq("/interno/estados", { computadores: [] }), env)).status, 400);
+  assert.equal((await worker.fetch(await internoReq("/interno/estados", { computadores: [A] }, { segredo: "outro-segredo-falso-tambem-com-mais-de-32-chars" }), env)).status, 403);
+});

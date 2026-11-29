@@ -77,7 +77,7 @@ jobs:
       - name: Gate de licencas com CGO_ENABLED=1 (so o build Windows com cgo traz libvpx e o yuv em C)
         run: go run ./scripts/fitness todas
       - name: Compila o agente (um unico .exe, ligado de forma estatica)
-        run: go build -trimpath -ldflags "-s -w -extldflags=-static" -o dist/agente.exe ./agente
+        run: go build -trimpath -ldflags "-s -w -H=windowsgui -extldflags=-static" -o dist/ReiPairRemoto.exe ./agente
       - name: Compila o agente de TESTE (tag reipair_teste) FORA de dist/ (nunca vai para o cliente nem para o instalador)
         run: go build -tags reipair_teste -o bin-teste/agente-teste.exe ./agente
       - name: Compila o servico do acesso permanente (E5, sem cgo)

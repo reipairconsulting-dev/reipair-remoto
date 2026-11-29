@@ -148,10 +148,35 @@ async function interno(request, env, url) {
   if (!ok) { registrar("recusa", { motivo: "hmac_interno" }); return recusa(); }
   let obj;
   try { obj = JSON.parse(corpo); } catch (_) { return new Response("pedido invalido", { status: 400 }); }
+  if (url.pathname === "/interno/estados") return estadosEmLote(obj, env);
   const cid = obj && typeof obj.computador === "string" ? obj.computador.toLowerCase() : "";
   if (!ehUuid(cid) || (url.pathname !== "/interno/pedido" && url.pathname !== "/interno/estado")) return new Response("pedido invalido", { status: 400 });
   const resp = await env.PRES.get(env.PRES.idFromName("pres:" + cid)).fetch(new Request("https://presenca.interno" + url.pathname, { method: "POST", body: corpo }));
   return new Response(resp.body, { status: resp.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+}
+
+// R3b: estado (online ou nao) de VARIOS computadores numa chamada so (a lista Recentes/Favoritos do ReiPairSyS). Nao grava nada: cada objeto de
+// presenca so olha os sockets abertos. A Edge manda so uuid que ela mesma leu do banco para aquela loja e tecnico (nunca ID digitado). Maximo de 30
+// por chamada (cabe no limite de subrequisicoes do plano gratuito) e uuid repetido conta uma vez.
+export const MAX_ESTADOS_LOTE = 30;
+export async function estadosEmLote(obj, env) {
+  const lista = obj && Array.isArray(obj.computadores) ? obj.computadores : null;
+  if (!lista || lista.length === 0 || lista.length > MAX_ESTADOS_LOTE) return new Response("pedido invalido", { status: 400 });
+  const ids = [];
+  for (const c of lista) {
+    const cid = typeof c === "string" ? c.toLowerCase() : "";
+    if (!ehUuid(cid)) return new Response("pedido invalido", { status: 400 });
+    if (!ids.includes(cid)) ids.push(cid);
+  }
+  const estados = {};
+  await Promise.all(ids.map(async (cid) => {
+    try {
+      const r = await env.PRES.get(env.PRES.idFromName("pres:" + cid)).fetch(new Request("https://presenca.interno/interno/estado", { method: "POST", body: "{}" }));
+      const j = await r.json();
+      estados[cid] = j && j.online === true;
+    } catch (_) { estados[cid] = false; }
+  }));
+  return new Response(JSON.stringify({ estados }), { status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
 }
 
 export class Presenca {

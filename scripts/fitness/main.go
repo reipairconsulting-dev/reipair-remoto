@@ -198,7 +198,7 @@ func licencaDoModulo(dir string) (Licenca, string) {
 	return Desconhecida, "sem arquivo de licenca"
 }
 
-// --- Bibliotecas nativas (ligadas estaticamente ao dist/agente.exe) ---
+// --- Bibliotecas nativas (ligadas estaticamente ao dist/ReiPairRemoto.exe) ---
 
 // exigencia: um arquivo da pasta licencas/ e o que o gate espera achar nele.
 type exigencia struct {

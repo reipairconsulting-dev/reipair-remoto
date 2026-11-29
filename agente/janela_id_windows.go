@@ -4,6 +4,7 @@ package main
 
 import (
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -34,29 +35,31 @@ var (
 	pGlobalUnlock     = k32.NewProc("GlobalUnlock")
 	pGetModuleHandle  = k32.NewProc("GetModuleHandleW")
 	pSetForegroundWnd = u32.NewProc("SetForegroundWindow")
+	pLoadImage        = u32.NewProc("LoadImageW")
 )
 
 const (
-	wsOverlapped   = 0x00000000
-	wsCaption      = 0x00C00000
-	wsSysMenu      = 0x00080000
-	wsMinimizeBox  = 0x00020000
-	wsChild        = 0x40000000
-	wsVisibleBit   = 0x10000000
-	wsTabStop      = 0x00010000
-	bsPushButton   = 0x00000000
-	ssLeft         = 0x00000000
-	wmCommand      = 0x0111
-	wmClose        = 0x0010
-	wmDestroy      = 0x0002
-	wmSetFont      = 0x0030
-	swShow         = 5
-	idCopiar       = 1001
-	cfUnicodeText  = 13
-	gmemMoveable   = 0x0002
-	larguraJanela  = 440
-	alturaJanela   = 300
-	tituloJanelaID = "ReiPair Remoto"
+	wsOverlapped    = 0x00000000
+	wsCaption       = 0x00C00000
+	wsSysMenu       = 0x00080000
+	wsMinimizeBox   = 0x00020000
+	wsChild         = 0x40000000
+	wsVisibleBit    = 0x10000000
+	wsTabStop       = 0x00010000
+	bsPushButton    = 0x00000000
+	ssLeft          = 0x00000000
+	wmCommand       = 0x0111
+	wmClose         = 0x0010
+	wmDestroy       = 0x0002
+	wmSetFont       = 0x0030
+	swShow          = 5
+	idCopiar        = 1001
+	cfUnicodeText   = 13
+	gmemMoveable    = 0x0002
+	larguraJanela   = 440
+	alturaJanela    = 410
+	idIconePrograma = 1 // recurso do icone em rsrc_windows_amd64.syso (favicon da ReiPair)
+	tituloJanelaID  = "ReiPair Remoto"
 )
 
 type wndClassEx struct {
@@ -75,11 +78,11 @@ type wndClassEx struct {
 }
 
 type janelaID struct {
-	hwnd, hID, hStatus uintptr
-	tid                uint32
-	idTexto            string
-	pronta, fim        chan struct{}
-	once               sync.Once
+	hwnd, hID, hStatus, hAceitos uintptr
+	tid                          uint32
+	idTexto                      string
+	pronta, fim                  chan struct{}
+	once                         sync.Once
 }
 
 var janelaAtual *janelaID
@@ -161,8 +164,15 @@ func (j *janelaID) laco() {
 	j.tid = uint32(tid)
 	inst, _, _ := pGetModuleHandle.Call(0)
 	cur, _, _ := pLoadCursor.Call(0, 32512)
+	// Icone do programa (barra de titulo e barra de tarefas): grande para o Alt+Tab e a barra de tarefas, pequeno para o titulo.
+	cxg, _, _ := pGetSystemMetricsAvis.Call(11) // SM_CXICON
+	cyg, _, _ := pGetSystemMetricsAvis.Call(12)
+	cxp, _, _ := pGetSystemMetricsAvis.Call(49) // SM_CXSMICON
+	cyp, _, _ := pGetSystemMetricsAvis.Call(50)
+	iconeG, _, _ := pLoadImage.Call(inst, idIconePrograma, 1, cxg, cyg, 0)
+	iconeP, _, _ := pLoadImage.Call(inst, idIconePrograma, 1, cxp, cyp, 0)
 	classe, _ := windows.UTF16PtrFromString("ReiPairRemotoID")
-	wc := wndClassEx{Size: uint32(unsafe.Sizeof(wndClassEx{})), WndProc: syscall.NewCallback(procJanela), Instance: inst, Cursor: cur, Background: 6, ClassName: classe}
+	wc := wndClassEx{Size: uint32(unsafe.Sizeof(wndClassEx{})), WndProc: syscall.NewCallback(procJanela), Instance: inst, Icon: iconeG, IconSm: iconeP, Cursor: cur, Background: 6, ClassName: classe}
 	pRegisterClassEx.Call(uintptr(unsafe.Pointer(&wc)))
 	cx, _, _ := pGetSystemMetricsAvis.Call(0)
 	cy, _, _ := pGetSystemMetricsAvis.Call(1)
@@ -182,6 +192,8 @@ func (j *janelaID) laco() {
 	j.filho("STATIC", "Passe este ID ao técnico. Cada pedido de acesso mostra o nome da loja e do técnico "+
 		"e só abre se você clicar em Aceitar.", ssLeft, 24, 156, 390, 54, 0, fm)
 	j.filho("BUTTON", "Copiar ID", wsTabStop|bsPushButton, 24, 218, 130, 32, idCopiar, fp)
+	j.filho("STATIC", "Lojas que já acessaram este computador", ssLeft, 24, 266, 390, 22, 0, fp)
+	j.hAceitos = j.filho("STATIC", "Nenhuma ainda.", ssLeft, 24, 290, 390, 80, 0, fm)
 	pShowWindow.Call(h, swShow)
 	pSetForegroundWnd.Call(h)
 	close(j.pronta)
@@ -211,6 +223,15 @@ func (j *janelaID) Mostrar(id, estado string) {
 		j.texto(j.hID, id)
 	}
 	j.texto(j.hStatus, estado)
+}
+
+// Aceitos mostra a lista das lojas e tecnicos que ja foram ACEITOS neste computador (so o que o servidor assinou; ver aceitos.go).
+func (j *janelaID) Aceitos(linhas []string) {
+	if len(linhas) == 0 {
+		j.texto(j.hAceitos, "Nenhuma ainda.")
+		return
+	}
+	j.texto(j.hAceitos, strings.Join(linhas, "\r\n"))
 }
 
 // Estado so troca a linha de estado.

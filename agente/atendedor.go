@@ -29,7 +29,9 @@ type Atendedor struct {
 	Confirmar func(texto string, prazo time.Duration) respostaPedido
 	// Iniciar roda a sessao (ticket de uso unico ja em maos) e so volta quando ela termina.
 	Iniciar func(sessao, ticket string, controle bool)
-	Agora   func() time.Time
+	// AoAceitar roda depois de o servidor confirmar o aceite (loja e tecnico ja conferidos): alimenta a lista "Lojas que ja acessaram este computador".
+	AoAceitar func(p servidor.Pedido)
+	Agora     func() time.Time
 
 	ocupado atomic.Bool // uma janela ou sessao por vez
 }
@@ -88,6 +90,9 @@ func (a *Atendedor) Tratar(ctx context.Context, p servidor.Pedido) {
 	if err != nil {
 		log.Print(fmt.Sprintf("aceite nao concluido: %v", err))
 		return
+	}
+	if a.AoAceitar != nil {
+		a.AoAceitar(p)
 	}
 	a.Iniciar(p.Sessao, ticket, perfil.Controle && p.PerfilControle())
 }

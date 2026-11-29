@@ -35,7 +35,7 @@ func confirmarControleLocal() bool {
 	dialogoAberto.Lock()
 	defer dialogoAberto.Unlock()
 	texto, err1 := windows.UTF16PtrFromString("Permitir que o técnico controle mouse e teclado?\n\n" +
-		"Se responder Não, ele só vê a tela. Você pode encerrar a qualquer momento fechando o agente.")
+		"Se responder Não, ele só vê a tela. Você pode encerrar a qualquer momento fechando o ReiPair Remoto.")
 	titulo, err2 := windows.UTF16PtrFromString("ReiPair Remoto")
 	if err1 != nil || err2 != nil {
 		return false

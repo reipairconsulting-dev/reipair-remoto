@@ -41,7 +41,7 @@ Esses tres entram na verificacao automatica porque o gate analisa Windows, Linux
 |---|---|
 | agente/yuv (conversao BGRA para I420 em C) | codigo proprio do repositorio; nao usa libyuv. Compilado com gcc (MinGW-w64 do MSYS2) |
 
-## Bibliotecas nativas ligadas estaticamente ao dist/agente.exe
+## Bibliotecas nativas ligadas estaticamente ao dist/ReiPairRemoto.exe
 
 O agente e compilado com `-extldflags=-static` (MSYS2 UCRT64, gcc 16.2.0). Versoes e licencas conferidas em 27/11/2026 com `pacman -Qi` no MSYS2; os textos estao na pasta `licencas/` do repositorio, que vai junto no `dist/` (`dist/licencas/`). Nenhuma DLL do MSYS2 acompanha o .exe.
 

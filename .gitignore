@@ -3,3 +3,5 @@ bin-teste/
 *.exe
 *.log
 dist/*.zip
+agente/rsrc_windows_amd64.syso
+node_modules/

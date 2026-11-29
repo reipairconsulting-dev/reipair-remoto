@@ -305,3 +305,33 @@ func TestUmPedidoPorVez(t *testing.T) {
 	a.Tratar(context.Background(), p) // segundo pedido enquanto a janela esta aberta: ignorado, sem segunda janela
 	close(solta)
 }
+
+func TestPedidoRepetidoComOMesmoNonceEDescartado(t *testing.T) {
+	e := novaEdgeAnyDesk(t)
+	p, pubs := pedidoAssinado(t, nil)
+	a, textos, sessoes := novoAtendedor(t, e, pubs, respRecusou)
+	a.Tratar(context.Background(), p)
+	a.Tratar(context.Background(), p) // o mesmo pedido assinado, reenviado (replay)
+	if len(*textos) != 1 || e.chamadas["recusar_pedido"] != 1 || len(*sessoes) != 0 {
+		t.Fatalf("o replay devia ser descartado: janelas=%d chamadas=%v", len(*textos), e.chamadas)
+	}
+	// outro pedido (nonce diferente) continua valendo
+	outro, pubs2 := pedidoAssinado(t, func(q *servidor.Pedido) { q.Nonce = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA" })
+	a.Publicas = pubs2
+	a.Tratar(context.Background(), outro)
+	if len(*textos) != 2 {
+		t.Fatalf("pedido novo devia aparecer: janelas=%d", len(*textos))
+	}
+}
+
+func TestNonceVencidoSaiDaMemoria(t *testing.T) {
+	agora := time.Unix(1_000_000, 0)
+	a := &Atendedor{Agora: func() time.Time { return agora }}
+	if !a.registrarNonce("n1", agora.Unix()+60) || a.registrarNonce("n1", agora.Unix()+60) {
+		t.Fatal("o primeiro registro passa e o repetido nao")
+	}
+	agora = agora.Add(61 * time.Second)
+	if !a.registrarNonce("n2", agora.Unix()+60) || len(a.vistos) != 1 {
+		t.Fatalf("o vencido devia ter saido da memoria: %v", a.vistos)
+	}
+}

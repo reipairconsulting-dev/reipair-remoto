@@ -1,0 +1,93 @@
+name: release
+
+# Compila SO o ReiPairRemoto.exe de PRODUCAO (sem tags de laboratorio) e sobe como artefato com o SHA256SUMS.
+# Disparo: tag v* ou manual. Nada e publicado sozinho: o artefato fica no GitHub Actions para a aprovacao manual do release.
+#
+# ASSINATURA DE CODIGO (SignPath Foundation): o passo esta COMENTADO ate a SignPath aprovar o projeto. Para ativar:
+#   1. criar o projeto e a politica de assinatura na SignPath (com aprovacao manual de CADA release);
+#   2. guardar o token da API como secret SIGNPATH_API_TOKEN (no ambiente "release" do repositorio);
+#   3. preencher os tres placeholders abaixo e descomentar o bloco.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compilar:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    outputs:
+      artefato-id: ${{ steps.artefato.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-binutils
+            mingw-w64-ucrt-x86_64-libvpx
+            mingw-w64-ucrt-x86_64-pkgconf
+      - name: Variaveis de compilacao
+        shell: pwsh
+        run: |
+          $raiz = "${{ steps.msys2.outputs.msys2-location }}\ucrt64"
+          "$raiz\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "CGO_ENABLED=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CC=$raiz\bin\gcc.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "PKG_CONFIG=$raiz\bin\pkgconf.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Confere a versao da libvpx do MSYS2 (a documentada em LICENCAS-TERCEIROS.md)
+        shell: msys2 {0}
+        run: |
+          esperado="mingw-w64-ucrt-x86_64-libvpx 1.17.0-1"
+          atual="$(pacman -Q mingw-w64-ucrt-x86_64-libvpx)"
+          echo "libvpx instalada: $atual"
+          [ "$atual" = "$esperado" ] || { echo "libvpx diferente da documentada ($esperado)" >&2; exit 1; }
+      - name: Gera os recursos do Windows (icone, nome do produto e versao nos metadados do binario)
+        shell: bash
+        env:
+          RAIZ_UCRT64: ${{ steps.msys2.outputs.msys2-location }}\ucrt64
+        run: bash scripts/gerar-recursos.sh
+      - name: Gate de licencas e dominio puro
+        run: go run ./scripts/fitness todas
+      - name: Compila o ReiPairRemoto.exe de producao (sem tags de build, janela sem console)
+        run: go build -trimpath -buildvcs=false -ldflags "-s -w -H=windowsgui -extldflags=-static" -o dist/ReiPairRemoto.exe ./agente
+      - name: Grava o SHA256SUMS
+        run: go run ./scripts/release dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: artefato
+        with:
+          name: ReiPairRemoto-sem-assinatura
+          path: |
+            dist/ReiPairRemoto.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  # --- ASSINATURA (SignPath Foundation), COMENTADA ate a aprovacao do projeto ---
+  # Documentacao: https://github.com/SignPath/github-action-submit-signing-request
+  # assinar:
+  #   needs: compilar
+  #   runs-on: windows-latest
+  #   environment: release   # com revisores obrigatorios: e a aprovacao manual de cada release
+  #   permissions:
+  #     contents: read
+  #     actions: read        # a SignPath le o artefato do proprio run
+  #   steps:
+  #     - uses: signpath/github-action-submit-signing-request@f6d04783b4569d051e0c80105fe66e82819d0092 # v3.0 (SHA conferido no GitHub; CONFERIR se ha versao mais nova ao ativar)
+  #       with:
+  #         api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+  #         organization-id: "<organization-id>"
+  #         project-slug: "<project-slug>"
+  #         signing-policy-slug: "<signing-policy-slug>"
+  #         github-artifact-id: ${{ needs.compilar.outputs.artefato-id }}
+  #         wait-for-completion: true
+  #         output-artifact-directory: assinado

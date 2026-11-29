@@ -49,7 +49,9 @@ CloseApplications=yes
 Name: "br"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 
 [Files]
-Source: "..\dist\agente.exe"; DestDir: "{app}"; Flags: ignoreversion
+; O servico procura "agente.exe" dentro da pasta de instalacao (cmd/reipair-servico/comandos.go); por isso o ReiPairRemoto.exe
+; e gravado la com esse nome interno (DestName). Para o usuario o programa se chama ReiPairRemoto.exe.
+Source: "..\dist\ReiPairRemoto.exe"; DestDir: "{app}"; DestName: "agente.exe"; Flags: ignoreversion
 Source: "..\dist\reipair-servico.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\licencas\*"; DestDir: "{app}\licencas"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\LICENCAS-TERCEIROS.md"; DestDir: "{app}"; Flags: ignoreversion

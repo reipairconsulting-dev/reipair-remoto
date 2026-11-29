@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -34,6 +35,30 @@ type Atendedor struct {
 	Agora     func() time.Time
 
 	ocupado atomic.Bool // uma janela ou sessao por vez
+
+	mu     sync.Mutex
+	vistos map[string]int64 // nonce -> expira (unix) dos pedidos ja tratados: o mesmo pedido assinado nao vale duas vezes
+}
+
+// registrarNonce guarda em memoria o nonce de um pedido ja conferido ate o instante em que ele expira e devolve false se ele ja tinha sido visto
+// (repeticao do mesmo pedido assinado). Os vencidos saem da memoria a cada chamada, entao o mapa so guarda pedidos ainda validos.
+func (a *Atendedor) registrarNonce(nonce string, expira int64) bool {
+	agora := a.agora().Unix()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.vistos == nil {
+		a.vistos = map[string]int64{}
+	}
+	for n, e := range a.vistos {
+		if e <= agora {
+			delete(a.vistos, n)
+		}
+	}
+	if _, ja := a.vistos[nonce]; ja {
+		return false
+	}
+	a.vistos[nonce] = expira
+	return true
 }
 
 func (a *Atendedor) agora() time.Time {
@@ -72,6 +97,10 @@ func (a *Atendedor) Tratar(ctx context.Context, p servidor.Pedido) {
 	}
 	prazo := time.Unix(p.Expira, 0).Sub(a.agora())
 	if prazo <= 0 {
+		return
+	}
+	if !a.registrarNonce(p.Nonce, p.Expira) {
+		log.Print("pedido de conexao ignorado: repetido (mesmo nonce ja tratado)")
 		return
 	}
 	switch a.Confirmar(textoPedido(p), prazo) {

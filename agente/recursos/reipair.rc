@@ -24,7 +24,7 @@ BEGIN
       VALUE "OriginalFilename", "ReiPairRemoto.exe"
       VALUE "ProductName", "ReiPair Remoto"
       VALUE "ProductVersion", "0.3.1.0"
-      VALUE "LegalCopyright", "ReiPair"
+      VALUE "LegalCopyright", "Copyright (C) 2026 ReiPair"
     END
   END
   BLOCK "VarFileInfo"

@@ -15,11 +15,11 @@ jobs:
     env:
       CGO_ENABLED: "0"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
       - name: go vet (pacotes sem cgo)
@@ -45,17 +45,18 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
-      - uses: msys2/setup-msys2@v2
+      - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
         id: msys2
         with:
           msystem: UCRT64
           update: false
           install: >-
             mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-binutils
             mingw-w64-ucrt-x86_64-libvpx
             mingw-w64-ucrt-x86_64-pkgconf
       - name: Variaveis de compilacao
@@ -66,6 +67,21 @@ jobs:
           "CGO_ENABLED=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "CC=$raiz\bin\gcc.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "PKG_CONFIG=$raiz\bin\pkgconf.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Confere a versao da libvpx do MSYS2 (a versao testada e a documentada em LICENCAS-TERCEIROS.md)
+        shell: msys2 {0}
+        run: |
+          esperado="mingw-w64-ucrt-x86_64-libvpx 1.17.0-1"
+          atual="$(pacman -Q mingw-w64-ucrt-x86_64-libvpx)"
+          echo "libvpx instalada: $atual"
+          if [ "$atual" != "$esperado" ]; then
+            echo "libvpx diferente da documentada ($esperado). Atualize LICENCAS-TERCEIROS.md e licencas/ e depois este passo." >&2
+            exit 1
+          fi
+      - name: Gera os recursos do Windows (icone e versao; o .syso nao e versionado)
+        shell: bash
+        env:
+          RAIZ_UCRT64: ${{ steps.msys2.outputs.msys2-location }}\ucrt64
+        run: bash scripts/gerar-recursos.sh
       - name: go vet
         run: go vet ./...
       - name: go test

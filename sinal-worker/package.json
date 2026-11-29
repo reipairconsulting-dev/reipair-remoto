@@ -2,5 +2,8 @@
   "name": "reipair-remoto-sinal",
   "private": true,
   "type": "module",
-  "description": "Worker de sinalizacao do ReiPair Remoto (Durable Object por sessao, ticket rr1)"
+  "description": "Worker de sinalizacao do ReiPair Remoto (Durable Object por sessao, ticket rr1)",
+  "devDependencies": {
+    "wrangler": "4.160.1"
+  }
 }

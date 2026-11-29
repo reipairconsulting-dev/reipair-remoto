@@ -51,7 +51,7 @@ GERAR O INSTALADOR (nao gerado: o Inno Setup nao esta instalado neste computador
 ----------------------------------------------------------------------------------
   1. Instalar o Inno Setup 6 (licenca propria permissiva; uso comercial permitido):
        winget install JRSoftware.InnoSetup      (ou baixar de https://jrsoftware.org/isinfo.php)
-  2. Garantir dist\agente.exe, dist\reipair-servico.exe e dist\licencas\ (o CI ja monta isso).
+  2. Garantir dist\ReiPairRemoto.exe (o instalador o grava como agente.exe na pasta do programa), dist\reipair-servico.exe e dist\licencas\ (o CI ja monta isso).
   3. "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" instalador\reipair-remoto.iss
      Saida: instalador\saida\ReiPairRemoto-Instalador.exe
   O instalador e sem assinatura de codigo: o SmartScreen avisa ("Mais informacoes > Executar assim mesmo").

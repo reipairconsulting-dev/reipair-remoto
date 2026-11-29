@@ -29,10 +29,26 @@
   // VARIAVEIS (nao secretas):
   //   ORIGENS_PERMITIDAS  origens extras (virgula) que podem abrir a sinalizacao como "tecnico" no navegador;
   //                       reipairsys.reipair.com.br ja vale por padrao
-  //   MODO_DEV            "1" so em laboratorio (`wrangler deploy --var MODO_DEV:1` local): serve a pagina de teste e aceita
+  //   MODO_DEV            "1" so em laboratorio (existe apenas em env.dev, abaixo; producao NAO define esta variavel): serve a pagina de teste e aceita
   //                       localhost, 127.0.0.1 e a propria pagina do Worker como origem
   //   DURACAO_MAX_MIN     teto da conexao de sinalizacao em minutos (padrao 120)
   // PRESENCA (2.3.65.25, R2): REMOTO_SERVIDOR_PUB = chaves publicas Ed25519 do servidor ("kid:chave,kid2:chave2"; publica, nao e segredo). Segredo novo:
   //   REMOTO_INTERNO_SECRET  HMAC das rotas /interno/* (igual ao da Edge reipairsys-remoto-conectar; minimo 32 caracteres; `wrangler secret put`)
-  "vars": { "REMOTO_SERVIDOR_PUB": "s1:PTfgsrpfvseuGhz-tDQvc2kMNqW3D60sQZpvAY1GLYI", "ORIGENS_PERMITIDAS": "", "MODO_DEV": "0", "DURACAO_MAX_MIN": "120" }
+  "vars": { "REMOTO_SERVIDOR_PUB": "s1:PTfgsrpfvseuGhz-tDQvc2kMNqW3D60sQZpvAY1GLYI", "ORIGENS_PERMITIDAS": "", "DURACAO_MAX_MIN": "120" },
+
+  // AMBIENTE DE LABORATORIO (`wrangler deploy --env dev`, so manual e local; o GitHub Actions publica apenas a producao).
+  // Nome de Worker DIFERENTE do de producao, para nunca sobrescrever o Worker em uso. MODO_DEV=1 existe SO aqui: serve a pagina de teste
+  // e aceita localhost/127.0.0.1 como origem. O wrangler NAO herda bindings, migrations nem vars entre ambientes, entao tudo e repetido.
+  // O segredo REMOTO_TICKET_SECRET (e REMOTO_INTERNO_SECRET) deste ambiente e gravado a parte com `wrangler secret put --env dev`.
+  "env": {
+    "dev": {
+      "name": "reipair-remoto-sinal-dev",
+      "workers_dev": true,
+      "assets": { "directory": "../pagina", "binding": "ASSETS", "run_worker_first": true },
+      "durable_objects": { "bindings": [{ "name": "SALA", "class_name": "Sala" }, { "name": "PRES", "class_name": "Presenca" }] },
+      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Sala"] }, { "tag": "v2", "new_sqlite_classes": ["Presenca"] }],
+      "observability": { "enabled": true },
+      "vars": { "REMOTO_SERVIDOR_PUB": "s1:PTfgsrpfvseuGhz-tDQvc2kMNqW3D60sQZpvAY1GLYI", "ORIGENS_PERMITIDAS": "", "MODO_DEV": "1", "DURACAO_MAX_MIN": "120" }
+    }
+  }
 }

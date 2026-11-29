@@ -5,7 +5,7 @@ Use SOMENTE se voce pediu suporte a uma loja que conhece. Bancos e orgaos public
 nunca pedem acesso remoto ao seu computador.
 
 Como usar (sem cadastro, sem copiar dados)
-  1. De dois cliques em agente.exe. A janela "ReiPair Remoto" mostra o ID deste computador,
+  1. De dois cliques em ReiPairRemoto.exe. A janela "ReiPair Remoto" mostra o ID deste computador,
      um numero de 9 digitos (exemplo: 482 915 303). O ID e sempre o mesmo neste computador.
   2. Passe o ID ao tecnico da loja e deixe a janela aberta.
   3. Quando o tecnico pedir o acesso, aparece uma caixa com o nome da LOJA e do TECNICO, ja
@@ -16,7 +16,7 @@ Como usar (sem cadastro, sem copiar dados)
   5. Mouse e teclado so sao controlados se voce permitir, numa pergunta separada.
 
 Durante a sessao uma faixa de aviso fica visivel no topo da tela.
-Para encerrar a qualquer momento, feche o agente.exe.
+Para encerrar a qualquer momento, feche o ReiPairRemoto.exe.
 
 O ID e a chave deste computador ficam na sua pasta de usuario (%LOCALAPPDATA%\ReiPair\Remoto),
 protegidos pelo Windows. Apagar essa pasta gera um ID novo.

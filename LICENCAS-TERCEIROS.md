@@ -1,6 +1,6 @@
 # Licencas de terceiros (E0)
 
-Regra do projeto: aceitas MIT, BSD, Apache, Zlib (e ISC, equivalente permissiva). GPL e AGPL nao entram.
+Regra do projeto: dependencias so permissivas (MIT, BSD, Apache, Zlib e ISC, equivalente permissiva); o codigo proprio e AGPL-3.0. GPL, AGPL e LGPL nao entram como dependencia.
 Conferido em 27/11/2026 lendo o arquivo LICENSE de cada modulo no cache do Go (`go list -deps` do repositorio inteiro).
 
 ## Dependencias diretas

@@ -4,7 +4,7 @@
 // (conteudo do arquivo: semente de 32 bytes em base64url). Nunca sobrescreve sem -forcar (trocar a chave
 // invalida todos os binarios ja distribuidos; use o kid seguinte).
 //
-//	go run ./scripts/gerar-chave-servidor [-kid s1] [-saida <arquivo>] [-go agente/permanente/servidor/chaves.go] [-forcar]
+//	go run ./scripts/gerar-chave-servidor [-kid s1] -saida <arquivo> [-go agente/permanente/servidor/chaves.go] [-forcar]
 package main
 
 import (
@@ -15,14 +15,19 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 func main() {
 	kid := flag.String("kid", "s1", "identificador da chave")
-	saida := flag.String("saida", `C:\Users\ReiPair Desktop\Documents\Segredos-ReiPair\remoto-servidor-ed25519.key`, "arquivo da chave privada (fora do repositorio)")
+	saida := flag.String("saida", "", "OBRIGATORIO: arquivo da chave privada (fora do repositorio)")
 	goArq := flag.String("go", filepath.Join("agente", "permanente", "servidor", "chaves.go"), "arquivo Go com a chave publica")
 	forcar := flag.Bool("forcar", false, "sobrescreve")
 	flag.Parse()
+	if strings.TrimSpace(*saida) == "" {
+		fmt.Fprintln(os.Stderr, "erro: informe -saida <arquivo> (fora do repositorio); nao ha caminho padrao")
+		os.Exit(2)
+	}
 	if _, err := os.Stat(*saida); err == nil && !*forcar {
 		fmt.Fprintln(os.Stderr, "a chave privada ja existe; nada foi alterado (use -forcar so se for trocar de verdade)")
 		os.Exit(1)

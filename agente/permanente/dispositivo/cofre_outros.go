@@ -21,3 +21,12 @@ func RestringirACL(string) error { return nil }
 
 // RestringirPasta nao faz nada fora do Windows.
 func RestringirPasta(string) error { return nil }
+
+// CofreDPAPIUsuario so existe no Windows.
+type CofreDPAPIUsuario struct{}
+
+// Proteger sempre falha fora do Windows.
+func (CofreDPAPIUsuario) Proteger([]byte) ([]byte, error) { return nil, errSoWindows }
+
+// Desproteger sempre falha fora do Windows.
+func (CofreDPAPIUsuario) Desproteger([]byte) ([]byte, error) { return nil, errSoWindows }

@@ -140,6 +140,12 @@ type respostaEdge struct {
 	LojaNome    string        `json:"loja_nome"`
 	TecnicoNome string        `json:"tecnico_nome"`
 	OsNumero    any           `json:"os_numero"`
+
+	// Modelo AnyDesk (2.3.65.25)
+	ComputadorID string `json:"computador_id"`
+	IDPublico    string `json:"id_publico"`
+	Credencial   string `json:"credencial"`
+	Desafio      string `json:"desafio"`
 }
 
 // infoSessao e o que a pagina de consentimento do programa mostra ao dono (A2): quem pede e o que pede.

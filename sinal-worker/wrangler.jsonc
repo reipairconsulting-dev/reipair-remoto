@@ -8,9 +8,9 @@
   // A8: a pagina de teste (../pagina) so e servida com MODO_DEV=1; em producao o Worker responde 404 a tudo que nao e /ws.
   // run_worker_first faz o Worker (e nao o asset) atender toda requisicao, para a CSP e o frame-ancestors valerem na pagina.
   "assets": { "directory": "../pagina", "binding": "ASSETS", "run_worker_first": true },
-  "durable_objects": { "bindings": [{ "name": "SALA", "class_name": "Sala" }] },
+  "durable_objects": { "bindings": [{ "name": "SALA", "class_name": "Sala" }, { "name": "PRES", "class_name": "Presenca" }] },
   // Durable Objects no plano gratuito exigem o backend SQLite (new_sqlite_classes).
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Sala"] }],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Sala"] }, { "tag": "v2", "new_sqlite_classes": ["Presenca"] }],
   "observability": { "enabled": true, "traces": { "enabled": true } },
 
   // DOMINIO PROPRIO (A5, fica para depois): regras de taxa (WAF) so existem em zona da Cloudflare, nao em workers.dev.
@@ -32,5 +32,7 @@
   //   MODO_DEV            "1" so em laboratorio (`wrangler deploy --var MODO_DEV:1` local): serve a pagina de teste e aceita
   //                       localhost, 127.0.0.1 e a propria pagina do Worker como origem
   //   DURACAO_MAX_MIN     teto da conexao de sinalizacao em minutos (padrao 120)
-  "vars": { "ORIGENS_PERMITIDAS": "", "MODO_DEV": "0", "DURACAO_MAX_MIN": "120" }
+  // PRESENCA (2.3.65.25, R2): REMOTO_SERVIDOR_PUB = chaves publicas Ed25519 do servidor ("kid:chave,kid2:chave2"; publica, nao e segredo). Segredo novo:
+  //   REMOTO_INTERNO_SECRET  HMAC das rotas /interno/* (igual ao da Edge reipairsys-remoto-conectar; minimo 32 caracteres; `wrangler secret put`)
+  "vars": { "REMOTO_SERVIDOR_PUB": "s1:PTfgsrpfvseuGhz-tDQvc2kMNqW3D60sQZpvAY1GLYI", "ORIGENS_PERMITIDAS": "", "MODO_DEV": "0", "DURACAO_MAX_MIN": "120" }
 }

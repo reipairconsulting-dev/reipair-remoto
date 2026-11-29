@@ -63,3 +63,33 @@ func (CofreDPAPI) Desproteger(protegido []byte) ([]byte, error) {
 	}
 	return copiarELiberar(&out), nil
 }
+
+// CofreDPAPIUsuario usa a DPAPI com escopo de USUARIO (sem CRYPTPROTECT_LOCAL_MACHINE): o programa PORTATIL guarda a identidade no perfil do
+// usuario e so esse usuario a abre (2.3.65.25, D12). Ao instalar como servico a identidade e migrada para o cofre de maquina (etapa R7).
+type CofreDPAPIUsuario struct{}
+
+var entropiaUsuario = []byte("reipair-remoto/computador-usuario/v1")
+
+// Proteger cifra com a DPAPI do usuario atual (sem interface).
+func (CofreDPAPIUsuario) Proteger(claro []byte) ([]byte, error) {
+	if len(claro) == 0 {
+		return nil, errors.New("nada para proteger")
+	}
+	var out windows.DataBlob
+	if err := windows.CryptProtectData(blob(claro), nil, blob(entropiaUsuario), 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {
+		return nil, err
+	}
+	return copiarELiberar(&out), nil
+}
+
+// Desproteger abre um blob feito por Proteger, no mesmo usuario.
+func (CofreDPAPIUsuario) Desproteger(protegido []byte) ([]byte, error) {
+	if len(protegido) == 0 {
+		return nil, errors.New("blob vazio")
+	}
+	var out windows.DataBlob
+	if err := windows.CryptUnprotectData(blob(protegido), nil, blob(entropiaUsuario), 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {
+		return nil, err
+	}
+	return copiarELiberar(&out), nil
+}

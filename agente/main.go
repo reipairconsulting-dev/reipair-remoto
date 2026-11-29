@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -29,7 +30,10 @@ type config struct {
 	sinal       string
 	sala        string
 	ticket      string
-	parear      bool                // pareamento (2.3.65.21): cola os dados de conexao, consentimento local, ticket novo por conexao
+	computador  bool                // modo AnyDesk (2.3.65.25): ID de 9 digitos, presenca e janela Aceitar/Recusar; e o PADRAO em producao
+	presenca    string              // endereco da presenca (so teste; em producao vem de destinos)
+	sessaoUnica bool                // sessao por pedido: termina quando o tecnico sai de vez (e nao ha ticket novo)
+	parear      bool                // pareamento colado (2.3.65.21, obsoleto no fluxo padrao): cola os dados de conexao, consentimento local, ticket novo por conexao
 	edge        string              // base das Edge Functions (fixa em producao)
 	certificado *webrtc.Certificate // A3: um certificado DTLS por conexao de sinalizacao (so com -ticket)
 	verif       *verificacao        // A1/A2: compromisso e codigo da sessao em curso (so com -ticket)
@@ -77,8 +81,12 @@ func main() {
 	flag.DurationVar(&c.keepalive, "keepalive", time.Second, "intervalo do quadro de manutencao com a tela parada")
 	flag.Parse()
 
-	if !c.parear && c.ticket == "" && c.sala == "" && !construcaoDeTeste {
-		c.parear = true // defesa: em producao nunca cai no laboratorio
+	if !c.computador && !c.parear && c.ticket == "" && c.sala == "" && !construcaoDeTeste {
+		c.computador = true // defesa: em producao nunca cai no laboratorio
+	}
+	if c.computador {
+		rodarComputador(c)
+		return
 	}
 	if c.parear {
 		if c.ticket != "" || c.sala != "" {
@@ -118,42 +126,10 @@ func main() {
 	if c.fonte == nil {
 		mostrarCodigo(c.sala)
 	}
-	entrada.ConfigurarDPI()
-
-	n := screenshot.NumActiveDisplays()
-	if n == 0 {
-		log.Fatal("nenhum monitor ativo")
+	amb, err := prepararAmbiente(&c)
+	if err != nil {
+		log.Fatal(err)
 	}
-	idx := c.monitor
-	if idx < 0 {
-		idx = 0
-		for i := 0; i < n; i++ {
-			if b := screenshot.GetDisplayBounds(i); b.Min.X == 0 && b.Min.Y == 0 {
-				idx = i
-				break
-			}
-		}
-	}
-	if idx >= n {
-		log.Fatalf("monitor %d nao existe (ha %d)", idx, n)
-	}
-	c.monitor = idx
-	log.Printf("monitor %d de %d: %v | entrada=%v | %d fps | %d kbps", idx, n, screenshot.GetDisplayBounds(idx), c.entrada, c.fps, c.kbps)
-
-	amb := ambiente{
-		aviso:     novoAviso(),
-		limites:   func() (image.Rectangle, error) { return limitesDoMonitor(idx) },
-		geometria: geometriaDe,
-	}
-	if c.entrada {
-		amb.injetor = entrada.NovoSendInput()
-		amb.confirmar = confirmarControleLocal
-		log.Print("-entrada ligada: a cada sessao o dono do computador sera perguntado antes de liberar mouse e teclado")
-	}
-	if c.fonte != nil {
-		amb.confirmarCodigo = confirmarCodigoLocal // A2: o dono confirma o codigo de verificacao antes de video e entrada
-	}
-	amb.aviso.Atualizar(false, false) // titulo "aguardando tecnico"
 
 	sair := make(chan os.Signal, 1)
 	signal.Notify(sair, os.Interrupt)
@@ -176,6 +152,46 @@ func main() {
 		log.Printf("sinalizacao: %v (nova tentativa em %s)", err, d)
 		time.Sleep(d)
 	}
+}
+
+// prepararAmbiente escolhe o monitor e monta o que a sessao pede ao sistema operacional (aviso, entrada, confirmacao do codigo).
+func prepararAmbiente(c *config) (ambiente, error) {
+	entrada.ConfigurarDPI()
+	n := screenshot.NumActiveDisplays()
+	if n == 0 {
+		return ambiente{}, errors.New("nenhum monitor ativo")
+	}
+	idx := c.monitor
+	if idx < 0 {
+		idx = 0
+		for i := 0; i < n; i++ {
+			if b := screenshot.GetDisplayBounds(i); b.Min.X == 0 && b.Min.Y == 0 {
+				idx = i
+				break
+			}
+		}
+	}
+	if idx >= n {
+		return ambiente{}, fmt.Errorf("monitor %d nao existe (ha %d)", idx, n)
+	}
+	c.monitor = idx
+	log.Printf("monitor %d de %d: %v | entrada=%v | %d fps | %d kbps", idx, n, screenshot.GetDisplayBounds(idx), c.entrada, c.fps, c.kbps)
+
+	amb := ambiente{
+		aviso:     novoAviso(),
+		limites:   func() (image.Rectangle, error) { return limitesDoMonitor(idx) },
+		geometria: geometriaDe,
+	}
+	if c.entrada {
+		amb.injetor = entrada.NovoSendInput()
+		amb.confirmar = confirmarControleLocal
+		log.Print("-entrada ligada: a cada sessao o dono do computador sera perguntado antes de liberar mouse e teclado")
+	}
+	if c.fonte != nil || c.computador {
+		amb.confirmarCodigo = confirmarCodigoLocal // A2: o dono confirma o codigo de verificacao antes de video e entrada
+	}
+	amb.aviso.Atualizar(false, false) // titulo "aguardando tecnico"
+	return amb, nil
 }
 
 // mostrarCodigo imprime o codigo da sala no console, so no console: nunca vai
@@ -216,6 +232,9 @@ func geometriaDe(mon image.Rectangle) entrada.Geometria {
 	}
 	return g
 }
+
+// errSessaoTerminou: a sessao por pedido acabou (o tecnico saiu e nao voltou); o programa volta a esperar novos pedidos.
+var errSessaoTerminou = errors.New("a sessao terminou")
 
 var errRecusada = errors.New("a sinalizacao recusou a entrada (codigo invalido, sala ocupada por outro agente ou tentativas demais)")
 
@@ -297,9 +316,23 @@ func rodar(c config, amb ambiente) error {
 	}()
 	log.Print("sinalizacao conectada, aguardando o tecnico")
 
+	// Sessao por pedido (modo computador): se o tecnico sai e nao volta em 20 s, a sessao acaba (o ticket e de uso unico e a Edge nega ticket novo
+	// depois de a sessao ser encerrada).
+	var saiuDeVez atomic.Bool
+	var viuTecnico bool
+	var prazoSaida *time.Timer
+	defer func() {
+		if prazoSaida != nil {
+			prazoSaida.Stop()
+		}
+	}()
+
 	for {
 		_, dados, err := ws.ReadMessage()
 		if err != nil {
+			if saiuDeVez.Load() {
+				return errSessaoTerminou
+			}
 			return err
 		}
 		_ = ws.SetReadDeadline(time.Now().Add(pongEspera))
@@ -311,6 +344,16 @@ func rodar(c config, amb ambiente) error {
 		case protocolo.SinalErro:
 			return errRecusada
 		case protocolo.SinalPar:
+			if c.sessaoUnica && s.Presente != nil {
+				if *s.Presente {
+					viuTecnico = true
+					if prazoSaida != nil {
+						prazoSaida.Stop()
+					}
+				} else if viuTecnico {
+					prazoSaida = time.AfterFunc(20*time.Second, func() { saiuDeVez.Store(true); _ = ws.Close() })
+				}
+			}
 			// R1: o servidor so avisa saida de quem era o ocupante atual.
 			if s.Presente != nil && !*s.Presente && sessao != nil {
 				log.Print("tecnico saiu, encerrando sessao")

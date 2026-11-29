@@ -4,20 +4,22 @@ ReiPair Remoto - suporte assistido
 Use SOMENTE se voce pediu suporte a uma loja que conhece. Bancos e orgaos publicos
 nunca pedem acesso remoto ao seu computador.
 
-Como usar
-  1. O tecnico da loja envia um codigo de acesso. Digite-o na pagina que ele indicar.
-  2. A pagina mostra os DADOS DE CONEXAO (um texto longo no formato codigo:codigo). Copie-os.
-  3. De dois cliques em agente.exe. Na janela preta, cole os dados (botao direito do
-     mouse) e aperte Enter.
-  4. Leia a caixa: ela mostra a loja, o tecnico e o que foi pedido. SIM permite, NAO recusa
-     (NAO e o botao padrao). Se voce nao reconhece a loja ou nao pediu o atendimento, clique NAO.
-     Recusando, nada e liberado.
-  5. Quando o tecnico conectar, aparecera um codigo de 6 numeros na pagina dele. Confirme
-     que ele leu exatamente esse numero. So depois disso a tela e liberada.
-  6. Mouse e teclado so sao controlados se voce permitir, numa pergunta separada.
+Como usar (sem cadastro, sem copiar dados)
+  1. De dois cliques em agente.exe. A janela "ReiPair Remoto" mostra o ID deste computador,
+     um numero de 9 digitos (exemplo: 482 915 303). O ID e sempre o mesmo neste computador.
+  2. Passe o ID ao tecnico da loja e deixe a janela aberta.
+  3. Quando o tecnico pedir o acesso, aparece uma caixa com o nome da LOJA e do TECNICO, ja
+     conferidos pelo servidor da ReiPair. SIM aceita, NAO recusa (NAO e o botao padrao).
+     Se voce nao reconhece a loja ou nao pediu o atendimento, clique NAO: nada e liberado.
+  4. Quando o tecnico conectar, aparecera um codigo de 6 numeros. Confirme que ele leu
+     exatamente esse numero. So depois disso a tela e liberada.
+  5. Mouse e teclado so sao controlados se voce permitir, numa pergunta separada.
 
 Durante a sessao uma faixa de aviso fica visivel no topo da tela.
 Para encerrar a qualquer momento, feche o agente.exe.
+
+O ID e a chave deste computador ficam na sua pasta de usuario (%LOCALAPPDATA%\ReiPair\Remoto),
+protegidos pelo Windows. Apagar essa pasta gera um ID novo.
 
 O Windows pode avisar que o arquivo nao e assinado ("O Windows protegeu seu computador"):
 clique em "Mais informacoes" e "Executar assim mesmo". Nao precisa instalar nada.

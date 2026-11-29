@@ -14,6 +14,9 @@ import (
 // agente). O endereco NAO e configuravel: vem de destinos (host fixo no binario, B1).
 type CanalWS struct {
 	D destinos.Destinos
+	// Subprotocolos, se nao nulo, e consultado a CADA conexao: o programa manda a credencial de presenca rc1 no cabecalho
+	// Sec-WebSocket-Protocol ("reipair.pres.v1, rc1..."), nunca na URL (2.3.65.25.5).
+	Subprotocolos func() []string
 }
 
 const (
@@ -28,7 +31,11 @@ func (c CanalWS) Conectar(ctx context.Context) (Conexao, error) {
 	if err != nil {
 		return nil, err
 	}
-	ws, _, err := websocket.DefaultDialer.DialContext(ctx, u.String(), nil)
+	dialer := *websocket.DefaultDialer
+	if c.Subprotocolos != nil {
+		dialer.Subprotocols = c.Subprotocolos()
+	}
+	ws, _, err := dialer.DialContext(ctx, u.String(), nil)
 	if err != nil {
 		return nil, err
 	}

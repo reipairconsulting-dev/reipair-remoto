@@ -25,6 +25,9 @@ import { ehUuid, verificarTicket, TICKET_TOLERANCIA_RELOGIO_SEGUNDOS } from "./d
 import { impressaoDoSdp } from "./dominio/sdp.js";
 import { LimiteTaxa } from "./dominio/limite.js";
 import { SUBPROTOCOLO, ticketDoCabecalho } from "./dominio/subprotocolo.js";
+import {
+  SUBPROTOCOLO_PRESENCA, chavesDoServidor, credencialDoCabecalho, verificarCredencial, verificarProvaPresenca, verificarInterno, paraB64u,
+} from "./dominio/servidor.js";
 
 const PAPEIS = ["agente", "tecnico"];
 const REPASSAVEIS = new Set(["oferta", "resposta", "candidato"]);
@@ -72,10 +75,13 @@ function registrar(evento, campos) {
 }
 
 const recusa = () => new Response(MOTIVO_RECUSA, { status: 403 });
+const jsonResp = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === "/presenca") return presenca(request, env, url);
+    if (url.pathname.startsWith("/interno/")) return interno(request, env, url);
     if (url.pathname !== "/ws") {
       // A8: a pagina de teste so existe em modo dev; em producao nao e servida.
       if (env.MODO_DEV !== "1") return new Response("nao encontrado", { status: 404, headers: { "X-Content-Type-Options": "nosniff" } });
@@ -114,6 +120,122 @@ export default {
     return env.SALA.get(env.SALA.idFromName(sid)).fetch(request);
   },
 };
+
+// ---------------------------------------------------------------------------------------------------------------------
+// PRESENCA (2.3.65.25, R2): um Durable Object por COMPUTADOR ("pres:<computador uuid>"). O programa abre um WebSocket de saida e a credencial rc1
+// (assinada pelo servidor, 7 dias) vai no Sec-WebSocket-Protocol ("reipair.pres.v1, rc1.<P>.<S>"). O Worker de borda confere a credencial SEM ESTADO
+// antes de tocar no objeto (HTTP 403 neutro, sem criar objeto). O objeto sorteia um nonce e confere a prova de posse (Ed25519 v2, contexto presenca).
+// SEM setTimeout, setInterval nem alarme: nada impede a hibernacao. O ping de protocolo do programa e respondido pelo runtime sem acordar o objeto.
+// O ID de 9 digitos NUNCA e nome de objeto: so a Edge (ja autenticada) traduz ID em uuid e chama /interno/*.
+// ---------------------------------------------------------------------------------------------------------------------
+async function presenca(request, env, _url) {
+  if (request.headers.get("Upgrade") !== "websocket") return new Response("esperava WebSocket", { status: 426 });
+  const cred = credencialDoCabecalho(request.headers.get("Sec-WebSocket-Protocol"));
+  const v = cred ? await verificarCredencial(cred, chavesDoServidor(env.REMOTO_SERVIDOR_PUB), Math.floor(Date.now() / 1000)) : { ok: false, erro: "sem_credencial" };
+  if (!v.ok) {
+    registrar("recusa", { motivo: v.erro, etapa: "presenca_worker" });
+    return recusa();
+  }
+  return env.PRES.get(env.PRES.idFromName("pres:" + v.payload.cid)).fetch(request);
+}
+
+// Rotas internas (so a Edge): HMAC com REMOTO_INTERNO_SECRET e carimbo. Resposta sempre neutra em caso de recusa.
+async function interno(request, env, url) {
+  if (request.method !== "POST") return new Response("nao encontrado", { status: 404 });
+  const corpo = await request.text();
+  if (corpo.length > 8192) return recusa();
+  const ok = await verificarInterno(env.REMOTO_INTERNO_SECRET, request.headers, "POST", url.pathname, corpo, Math.floor(Date.now() / 1000));
+  if (!ok) { registrar("recusa", { motivo: "hmac_interno" }); return recusa(); }
+  let obj;
+  try { obj = JSON.parse(corpo); } catch (_) { return new Response("pedido invalido", { status: 400 }); }
+  const cid = obj && typeof obj.computador === "string" ? obj.computador.toLowerCase() : "";
+  if (!ehUuid(cid) || (url.pathname !== "/interno/pedido" && url.pathname !== "/interno/estado")) return new Response("pedido invalido", { status: 400 });
+  const resp = await env.PRES.get(env.PRES.idFromName("pres:" + cid)).fetch(new Request("https://presenca.interno" + url.pathname, { method: "POST", body: corpo }));
+  return new Response(resp.body, { status: resp.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+}
+
+export class Presenca {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env || {};
+  }
+
+  anexo(ws) { try { return ws.deserializeAttachment() || {}; } catch (_) { return {}; } }
+  gravar(ws, m) { try { ws.serializeAttachment({ ...this.anexo(ws), ...m }); } catch (_) { /* fechado */ } }
+  enviar(ws, obj) { try { ws.send(JSON.stringify(obj)); return true; } catch (_) { return false; } }
+  presentes() { return this.state.getWebSockets().filter((w) => this.anexo(w).estado === "presente"); }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === "/interno/pedido" || url.pathname === "/interno/estado") {
+      const alvos = this.presentes();
+      if (url.pathname === "/interno/estado") return jsonResp({ online: alvos.length > 0 });
+      let obj;
+      try { obj = JSON.parse(await request.text()); } catch (_) { obj = null; }
+      let entregue = false;
+      if (obj && obj.pedido && typeof obj.pedido === "object") {
+        for (const ws of alvos) entregue = this.enviar(ws, { v: 1, tipo: "pedido_conexao", pedido: obj.pedido }) || entregue;
+      }
+      return jsonResp({ entregue });
+    }
+    if (request.headers.get("Upgrade") !== "websocket") return new Response("esperava WebSocket", { status: 426 });
+    // defesa em profundidade: o objeto confere a credencial de novo (quem chega aqui pode nao ter vindo do Worker de borda)
+    const cred = credencialDoCabecalho(request.headers.get("Sec-WebSocket-Protocol"));
+    const v = cred ? await verificarCredencial(cred, chavesDoServidor(this.env.REMOTO_SERVIDOR_PUB), Math.floor(Date.now() / 1000)) : { ok: false };
+    if (!v.ok) return recusa();
+    const par = new WebSocketPair();
+    const [cliente, servidor] = Object.values(par);
+    this.state.acceptWebSocket(servidor);
+    // O estado fica SO no anexo (ate 16 KB): nenhuma escrita em storage por conexao.
+    servidor.serializeAttachment({ estado: "novo", cid: v.payload.cid, pub: v.payload.pub, host: url.host.toLowerCase() });
+    return new Response(null, { status: 101, webSocket: cliente, headers: { "Sec-WebSocket-Protocol": SUBPROTOCOLO_PRESENCA } });
+  }
+
+  async webSocketMessage(ws, mensagem) {
+    if (typeof mensagem !== "string" || mensagem.length > 16 * 1024) return;
+    const a = this.anexo(ws);
+    let m;
+    try { m = JSON.parse(mensagem); } catch (_) { return; }
+    if (!m || m.v !== 1 || m.tipo !== "presenca" || m.dispositivo !== a.cid) {
+      if (a.estado !== "presente") { try { ws.close(1008, MOTIVO_RECUSA); } catch (_) { /* fechado */ } }
+      return;
+    }
+    if (a.estado === "novo") {
+      const nonce = paraB64u(crypto.getRandomValues(new Uint8Array(32)));
+      this.gravar(ws, { estado: "desafiado", nonce });
+      this.enviar(ws, { v: 1, tipo: "desafio", nonce });
+      return;
+    }
+    if (a.estado === "desafiado") {
+      const ok = await verificarProvaPresenca(
+        { pub: a.pub, cid: a.cid, host: a.host, nonce: a.nonce, carimbo: m.carimbo, assinatura: m.assinatura },
+        Math.floor(Date.now() / 1000));
+      if (m.host !== a.host || !ok) {
+        registrar("recusa", { motivo: "prova_presenca" });
+        try { ws.close(1008, MOTIVO_RECUSA); } catch (_) { /* fechado */ }
+        return;
+      }
+      // uma presenca por computador: a conexao nova derruba a antiga (a antiga pode ser um TCP morto)
+      for (const outro of this.presentes()) {
+        if (outro !== ws) {
+          this.gravar(outro, { estado: "fechando" });
+          try { outro.close(1000, "substituida"); } catch (_) { /* fechado */ }
+          registrar("presenca_duplicada", {});
+        }
+      }
+      this.gravar(ws, { estado: "presente", nonce: null });
+      this.enviar(ws, { v: 1, tipo: "presenca_ok" });
+    }
+    // estado "presente": mensagens do programa (resposta_pedido etc.) nao tem efeito no Worker
+  }
+
+  async webSocketClose(ws, codigo, motivo) {
+    this.gravar(ws, { estado: "fechando" });
+    try { ws.close(codigo === 1005 || codigo === 1006 ? 1000 : codigo, motivo); } catch (_) { /* fechado */ }
+  }
+
+  async webSocketError(ws) { this.gravar(ws, { estado: "fechando" }); }
+}
 
 export class Sala {
   constructor(state, env) {

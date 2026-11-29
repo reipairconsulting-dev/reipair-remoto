@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/reipair/reipair-remoto/agente/permanente/dispositivo"
+	"github.com/reipair/reipair-remoto/agente/permanente/servidor"
 )
 
 // Conexao e o canal de presenca ja aberto (WebSocket no servico real).
@@ -41,7 +42,12 @@ type Presenca struct {
 	// AoRevogar e chamado quando o servidor manda revogar o dispositivo (a
 	// chave e o estado locais devem ser apagados por quem implementa isto).
 	AoRevogar func()
-	Log       func(formato string, args ...any)
+	// AoPedido recebe o pedido de conexao por ID (modelo AnyDesk). Roda em goroutine propria; quem implementa confere a assinatura do servidor.
+	AoPedido func(servidor.Pedido)
+	// AoConectar e AoDesconectar acompanham a presenca (a janela do programa mostra "Pronto" ou "Sem conexao").
+	AoConectar    func()
+	AoDesconectar func(error)
+	Log           func(formato string, args ...any)
 
 	EsperaMin, EsperaMax time.Duration // reconexao: padrao 1 s a 30 s
 	PrazoHandshake       time.Duration // padrao 10 s
@@ -69,10 +75,15 @@ func (p *Presenca) espera() (min, max time.Duration) {
 func (p *Presenca) Rodar(ctx context.Context) error {
 	min, max := p.espera()
 	espera := min
-	defer p.Gerente.EncerrarTudo("agente_fechado")
+	if p.Gerente != nil {
+		defer p.Gerente.EncerrarTudo("agente_fechado")
+	}
 	for ctx.Err() == nil {
 		inicio := time.Now()
 		err := p.uma(ctx)
+		if p.AoDesconectar != nil && ctx.Err() == nil {
+			p.AoDesconectar(err)
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -112,8 +123,13 @@ func (p *Presenca) uma(ctx context.Context) error {
 		return err
 	}
 	p.log("presenca: conectada como dispositivo %s", p.DispositivoID)
-	p.Gerente.DefinirNotificar(func(m Msg) { _ = enviarMsg(c, m) })
-	defer p.Gerente.DefinirNotificar(nil)
+	if p.AoConectar != nil {
+		p.AoConectar()
+	}
+	if p.Gerente != nil {
+		p.Gerente.DefinirNotificar(func(m Msg) { _ = enviarMsg(c, m) })
+		defer p.Gerente.DefinirNotificar(nil)
+	}
 
 	for {
 		b, err := c.Ler(ctx)
@@ -125,14 +141,26 @@ func (p *Presenca) uma(ctx context.Context) error {
 			continue // lixo ou versao desconhecida: ignora
 		}
 		switch m.Tipo {
+		case TipoPedidoConexao:
+			if m.Pedido != nil && p.AoPedido != nil {
+				go p.AoPedido(*m.Pedido)
+			}
 		case TipoPedidoSessao:
+			if p.Gerente == nil {
+				continue
+			}
 			r := p.Gerente.Iniciar(m)
 			_ = enviarMsg(c, Msg{Tipo: TipoRespostaPedido, Sessao: m.Sessao, Aceito: r.Aceito, Erro: r.Erro})
 		case TipoEncerrarSessao:
+			if p.Gerente == nil {
+				continue
+			}
 			p.Gerente.Encerrar(m.Sessao, motivoOu(m.Motivo, "agente_fechado"))
 		case TipoRevogar:
 			p.log("presenca: dispositivo revogado pelo servidor")
-			p.Gerente.EncerrarTudo("revogado")
+			if p.Gerente != nil {
+				p.Gerente.EncerrarTudo("revogado")
+			}
 			if p.AoRevogar != nil {
 				p.AoRevogar()
 			}

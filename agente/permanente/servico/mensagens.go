@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+
+	"github.com/reipair/reipair-remoto/agente/permanente/servidor"
 )
 
 // Mensagens da conexao de PRESENCA entre o servico e a sinalizacao. Sao a
@@ -22,6 +24,7 @@ const (
 	TipoEncerrarSessao  = "encerrar_sessao"  // servidor -> agente (tecnico saiu, duracao maxima, revogacao)
 	TipoSessaoEncerrada = "sessao_encerrada" // agente -> servidor
 	TipoRevogar         = "revogar"          // servidor -> agente: dispositivo revogado (administrador/staff/kill switch)
+	TipoPedidoConexao   = "pedido_conexao"   // servidor -> programa: pedido de conexao por ID, ASSINADO pelo servidor (2.3.65.25)
 )
 
 // Perfil do que o tecnico pediu para esta sessao.
@@ -47,6 +50,9 @@ type Msg struct {
 	Ticket                 string  `json:"ticket,omitempty"`
 	Perfil                 *Perfil `json:"perfil,omitempty"`
 	LojaPermitePrivacidade bool    `json:"loja_permite_privacidade,omitempty"`
+
+	// Pedido so e confiavel depois de Pedido.Verificar (assinatura do servidor, chave fixa no binario).
+	Pedido *servidor.Pedido `json:"pedido,omitempty"`
 
 	Aceito bool   `json:"aceito,omitempty"`
 	Erro   string `json:"erro,omitempty"`

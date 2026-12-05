@@ -20,7 +20,7 @@ import (
 // servidor e, quando chega um pedido ASSINADO pelo servidor, pergunta Aceitar/Recusar com a loja e o tecnico conferidos. Aceitou: entra na sessao ja
 // existente (WebRTC, codigo de verificacao, liberado, video) com as travas de sempre (faixa de aviso, controle numa segunda pergunta).
 
-const versaoPrograma = "0.4.0"
+const versaoPrograma = "0.5.0"
 
 // telaPrincipal e a janela do programa (Win32 no Windows; console nos testes e fora dele).
 type telaPrincipal interface {

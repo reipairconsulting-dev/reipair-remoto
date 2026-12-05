@@ -60,7 +60,6 @@ const (
 	idSSTirar       = 1005
 	idSSInicio      = 1006
 	idLiberarFW     = 1007
-	swShowMinNoAct  = 7
 	cfUnicodeText   = 13
 	gmemMoveable    = 0x0002
 	larguraJanela   = 440
@@ -94,6 +93,8 @@ type janelaID struct {
 	tid                                                                                 uint32
 	idTexto                                                                             string
 	minimizado                                                                          bool
+	iconePeq                                                                            uintptr
+	naBandeja                                                                           bool
 	pronta, fim                                                                         chan struct{}
 	once                                                                                sync.Once
 }
@@ -129,6 +130,9 @@ func fonte(altura int, peso int) uintptr {
 }
 
 func procJanela(hwnd, msg, wp, lp uintptr) uintptr {
+	if j := janelaAtual; j != nil && j.hwnd == hwnd && j.aoMensagemBandeja(uint32(msg), wp, lp) {
+		return 0
+	}
 	switch msg {
 	case wmCommand:
 		if janelaAtual != nil {
@@ -139,6 +143,9 @@ func procJanela(hwnd, msg, wp, lp uintptr) uintptr {
 		pDestroyWindow.Call(hwnd)
 		return 0
 	case wmDestroy:
+		if janelaAtual != nil {
+			janelaAtual.removerBandeja()
+		}
 		pPostQuitMessage.Call(0)
 		return 0
 	}
@@ -187,17 +194,22 @@ func (j *janelaID) laco() {
 	classe, _ := windows.UTF16PtrFromString("ReiPairRemotoID")
 	wc := wndClassEx{Size: uint32(unsafe.Sizeof(wndClassEx{})), WndProc: syscall.NewCallback(procJanela), Instance: inst, Icon: iconeG, IconSm: iconeP, Cursor: cur, Background: 6, ClassName: classe}
 	pRegisterClassEx.Call(uintptr(unsafe.Pointer(&wc)))
+	registrarMensagemBarra()
 	cx, _, _ := pGetSystemMetricsAvis.Call(0)
 	cy, _, _ := pGetSystemMetricsAvis.Call(1)
 	titulo, _ := windows.UTF16PtrFromString(tituloJanelaID)
-	h, _, _ := pCreateWindowEx.Call(0, uintptr(unsafe.Pointer(classe)), uintptr(unsafe.Pointer(titulo)),
-		uintptr(wsOverlapped|wsCaption|wsSysMenu|wsMinimizeBox|wsVisibleBit),
+	estilo := uintptr(wsOverlapped | wsCaption | wsSysMenu | wsMinimizeBox)
+	if janelaNasceVisivel(j.minimizado) {
+		estilo |= wsVisibleBit
+	}
+	h, _, _ := pCreateWindowEx.Call(0, uintptr(unsafe.Pointer(classe)), uintptr(unsafe.Pointer(titulo)), estilo,
 		uintptr((int(cx)-larguraJanela)/2), uintptr((int(cy)-alturaJanela)/2), larguraJanela, alturaJanela, 0, 0, inst, 0)
 	if h == 0 {
 		close(j.pronta)
 		return
 	}
 	j.hwnd = h
+	j.iconePeq = iconeP
 	fp, fg, fm := fonte(16, 400), fonte(54, 700), fonte(15, 400)
 	j.filho("STATIC", "ID deste computador", ssLeft, 24, 18, 380, 24, 0, fp)
 	j.hID = j.filho("STATIC", "...", ssLeft, 24, 46, 390, 74, 0, fg)
@@ -219,12 +231,11 @@ func (j *janelaID) laco() {
 	j.hSSInicio = j.filho("BUTTON", "Iniciar o ReiPair Remoto junto com o Windows", wsTabStop|bsAutoCheckbox, 24, 568, 390, 22, idSSInicio, fm)
 	j.hSSMsg = j.filho("STATIC", "", ssLeft, 24, 594, 390, 34, 0, fm)
 	j.mostrarSS(estadoSemSup{})
-	if j.minimizado {
-		pShowWindow.Call(h, swShowMinNoAct) // iniciado pelo Windows: abre na barra de tarefas, sem roubar o foco
-	} else {
+	if janelaNasceVisivel(j.minimizado) {
 		pShowWindow.Call(h, swShow)
 		pSetForegroundWnd.Call(h)
-	}
+	} // iniciado pelo Windows: janela oculta (sem botao na barra de tarefas); so o icone da area de notificacao aparece
+	j.adicionarBandeja()
 	close(j.pronta)
 	var m mensagemWin
 	for {

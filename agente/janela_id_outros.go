@@ -35,3 +35,6 @@ func (j *janelaConsole) AtualizarSemSup(estadoSemSup)               {}
 func (j *janelaConsole) LiberarFirewall(func())                       {}
 func (j *janelaConsole) Fim() <-chan struct{} { return j.fim }
 func (j *janelaConsole) Fechar()              {}
+
+// enviarPedidoSair: sem janela fora do Windows; nada a pedir.
+func enviarPedidoSair() int { return 1 }

@@ -39,6 +39,7 @@ type config struct {
 	verif       *verificacao        // A1/A2: compromisso e codigo da sessao em curso (so com -ticket)
 	semSup      *semSupSessao       // acesso sem supervisao: senha pelo DataChannel no lugar da confirmacao do codigo (nulo = sessao assistida)
 	liberarFW   bool                // so cria as regras do Firewall (relancado elevado) e sai
+	sair        bool                // so pede a saida limpa da instancia em execucao e sai (o instalador o chama antes de copiar/apagar)
 	ligarInicio bool                // so liga o inicio junto com o Windows (HKCU Run) e sai: o instalador o chama COMO O USUARIO original, nunca elevado
 	minimizado  bool                // abre a janela minimizada (inicio junto com o Windows)
 	fonte       FonteTicket         // nao nulo quando -ticket: entra no Worker com o ticket rr1
@@ -86,7 +87,11 @@ func main() {
 	flag.BoolVar(&c.minimizado, "minimizado", false, "abre a janela minimizada na barra de tarefas (usado pelo inicio junto com o Windows)")
 	flag.BoolVar(&c.liberarFW, "liberar-firewall", false, "cria as regras do Firewall do Windows para este executavel (exige administrador) e sai")
 	flag.BoolVar(&c.ligarInicio, "ligar-inicio", false, "liga \"Iniciar junto com o Windows\" para o usuario que o executa (HKCU Run) e sai")
+	flag.BoolVar(&c.sair, "sair", false, "pede a saida limpa da instancia do ReiPair Remoto em execucao nesta sessao (usado pelo instalador) e sai")
 	flag.Parse()
+	if c.sair {
+		os.Exit(enviarPedidoSair())
+	}
 	if c.ligarInicio {
 		if err := novoInicioAutomatico().Ligar(); err != nil {
 			os.Exit(1)

@@ -13,7 +13,7 @@
 ; Sem assinatura de codigo: o Windows mostra o aviso do SmartScreen.
 
 #define NomeApp "ReiPair Remoto"
-#define Versao "0.5.1"
+#define Versao "0.5.2"
 #define Regra "ReiPair Remoto"
 
 [Setup]
@@ -72,6 +72,39 @@ end;
 function CaminhoDoPrograma: String;
 begin
   Result := ExpandConstant('{app}\ReiPairRemoto.exe');
+end;
+
+// Encerra o ReiPair Remoto antes de copiar ou apagar arquivos (2.3.65.25.23): o X da janela so esconde o programa, entao o CloseApplications sozinho nao basta.
+// 1) pede a saida limpa ao proprio programa (ReiPairRemoto.exe -sair, que acha a janela da instancia na sessao do instalador);
+// 2) aguarda ate ~5 s e encerra a forca so os processos cujo caminho e exatamente {app}\ReiPairRemoto.exe, de qualquer usuario logado
+// (o instalador roda elevado). Nao toca na copia portatil nem em outro processo.
+procedure EncerrarReiPairRemoto;
+var
+  Codigo: Integer;
+  Exe, Script: String;
+begin
+  Exe := CaminhoDoPrograma;
+  if FileExists(Exe) then
+    Exec(Exe, '-sair', '', SW_HIDE, ewWaitUntilTerminated, Codigo);
+  StringChangeEx(Exe, '''', '''''', True);
+  Script := '$p=''' + Exe + '''; ' +
+    '$f={Get-Process -Name ReiPairRemoto -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $p}}; ' +
+    'for($i=0;$i -lt 10;$i++){ if(-not (& $f)){break}; Start-Sleep -Milliseconds 500 }; ' +
+    '& $f | Stop-Process -Force -ErrorAction SilentlyContinue';
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' + Script + '"', '', SW_HIDE, ewWaitUntilTerminated, Codigo);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  EncerrarReiPairRemoto;
+  Result := '';
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  EncerrarReiPairRemoto;
+  Result := True;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

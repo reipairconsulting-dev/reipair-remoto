@@ -39,3 +39,45 @@ func janelaNasceVisivel(iniciadoPeloWindows bool) bool { return !iniciadoPeloWin
 
 // minimizarVaiParaBandeja: so a janela aberta pelo inicio com o Windows some da barra de tarefas ao minimizar; a aberta pelo usuario minimiza como sempre.
 func minimizarVaiParaBandeja(iniciadoPeloWindows bool) bool { return iniciadoPeloWindows }
+
+// Fechar no X (2.3.65.25.23): o X nunca encerra, so esconde para a area de notificacao. Encerrar de verdade so pelo "Sair" do menu do icone,
+// pelo pedido do instalador (-sair) e pelo fim da sessao do Windows (logoff/desligar).
+const (
+	tituloBalaoBandeja = "ReiPair Remoto"
+	textoBalaoBandeja  = "O ReiPair Remoto continua ativo perto do relógio. Para encerrar, clique com o botão direito no ícone e escolha Sair."
+)
+
+type acaoFechar int
+
+const (
+	fecharEsconde acaoFechar = iota
+	fecharEncerra
+)
+
+// decidirFechar: encerra quando a saida foi pedida de verdade (Sair, instalador, fim da sessao do Windows). Sem icone na area de
+// notificacao esconder deixaria o programa inalcancavel, entao nesse caso o X encerra.
+func decidirFechar(saindo, naBandeja bool) acaoFechar {
+	if saindo || !naBandeja {
+		return fecharEncerra
+	}
+	return fecharEsconde
+}
+
+// avisoUnico garante o balao so na primeira ida para a area de notificacao de cada execucao.
+type avisoUnico struct{ jaMostrou bool }
+
+func (a *avisoUnico) deveMostrar() bool {
+	if a.jaMostrou {
+		return false
+	}
+	a.jaMostrou = true
+	return true
+}
+
+// saidaPorFimDeSessao: WM_QUERYENDSESSION marca a saida; WM_ENDSESSION com wParam falso e logoff cancelado (o X volta a esconder).
+func saidaPorFimDeSessao(msgQuery bool, wpEndSession uintptr) bool {
+	if msgQuery {
+		return true
+	}
+	return wpEndSession != 0
+}

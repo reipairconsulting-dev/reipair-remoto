@@ -23,10 +23,15 @@ var (
 
 const (
 	nimAdd         = 0
+	nimModify      = 1
 	nimDelete      = 2
 	nifMessage     = 0x1
 	nifIcon        = 0x2
 	nifTip         = 0x4
+	nifInfo        = 0x10
+	niifInfo       = 0x1
+	wmQueryEnd     = 0x0011
+	wmEndSession   = 0x0016
 	wmBandeja      = 0x8000 + 10 // WM_APP+10: retorno do icone
 	wmEsconder     = 0x8000 + 11 // WM_APP+11: esconde a janela (adiado, para nao mexer na janela dentro do WM_SIZE)
 	wmSizeMsg      = 0x0005
@@ -65,7 +70,31 @@ type notifyIconData struct {
 // msgTaskbarCreated e a mensagem registrada que o Explorer difunde quando a barra de tarefas e recriada (o icone precisa ser recolocado).
 var msgTaskbarCreated uint32
 
+// msgSairRegistrada e a mensagem registrada que o "ReiPairRemoto.exe -sair" posta na janela do programa para pedir a saida limpa.
+var msgSairRegistrada uint32
+
+const nomeMensagemSair = "ReiPairRemoto.Sair.v1"
+
+func registrarMensagemSair() {
+	n, _ := windows.UTF16PtrFromString(nomeMensagemSair)
+	r, _, _ := pRegisterWinMessage.Call(uintptr(unsafe.Pointer(n)))
+	msgSairRegistrada = uint32(r)
+}
+
+// enviarPedidoSair acha a janela do programa na sessao atual e pede a saida limpa; 0 = pedido enviado, 1 = nenhuma instancia nesta sessao.
+func enviarPedidoSair() int {
+	registrarMensagemSair()
+	cl, _ := windows.UTF16PtrFromString("ReiPairRemotoID")
+	h, _, _ := pFindWindow.Call(uintptr(unsafe.Pointer(cl)), 0)
+	if h == 0 || msgSairRegistrada == 0 {
+		return 1
+	}
+	pPostMsg.Call(h, uintptr(msgSairRegistrada), 0, 0)
+	return 0
+}
+
 func registrarMensagemBarra() {
+	registrarMensagemSair()
 	n, _ := windows.UTF16PtrFromString("TaskbarCreated")
 	r, _, _ := pRegisterWinMessage.Call(uintptr(unsafe.Pointer(n)))
 	msgTaskbarCreated = uint32(r)
@@ -97,6 +126,36 @@ func (j *janelaID) removerBandeja() {
 	j.naBandeja = false
 }
 
+// irParaBandeja esconde a janela (sem botao na barra de tarefas) e, so na primeira vez da execucao, mostra o balao do icone.
+func (j *janelaID) irParaBandeja() {
+	pShowWindow.Call(j.hwnd, swHide)
+	if j.naBandeja && j.aviso.deveMostrar() {
+		d := j.dadosBandeja()
+		d.Flags |= nifInfo
+		d.InfoFlags = niifInfo
+		info, _ := windows.UTF16FromString(textoBalaoBandeja)
+		copy(d.Info[:], info)
+		tit, _ := windows.UTF16FromString(tituloBalaoBandeja)
+		copy(d.InfoTitulo[:], tit)
+		pShellNotifyIcon.Call(nimModify, uintptr(unsafe.Pointer(&d)))
+	}
+}
+
+// pedirSaida encerra de verdade: marca a saida e posta o WM_CLOSE (que so esconde quando a saida nao foi pedida).
+func (j *janelaID) pedirSaida() {
+	j.saindo = true
+	pPostMsg.Call(j.hwnd, wmClose, 0, 0)
+}
+
+// aoFechar trata o WM_CLOSE: devolve true quando a janela deve ser destruida.
+func (j *janelaID) aoFechar() bool {
+	if decidirFechar(j.saindo, j.naBandeja) == fecharEsconde {
+		j.irParaBandeja()
+		return false
+	}
+	return true
+}
+
 // mostrarJanela mostra a janela (mesmo oculta ou minimizada) e a traz para a frente.
 func (j *janelaID) mostrarJanela() {
 	pShowWindow.Call(j.hwnd, swShow)
@@ -125,7 +184,7 @@ func (j *janelaID) menuBandeja() {
 	case idMenuAbrir:
 		j.mostrarJanela()
 	case idMenuSair:
-		pPostMsg.Call(j.hwnd, wmClose, 0, 0) // mesmo caminho do fechamento normal do programa
+		j.pedirSaida()
 	}
 }
 
@@ -149,8 +208,17 @@ func (j *janelaID) aoMensagemBandeja(msg uint32, wp, lp uintptr) bool {
 		}
 		return false // o Windows ainda trata o WM_SIZE normalmente
 	case msg == wmEsconder:
-		pShowWindow.Call(j.hwnd, swHide)
+		j.irParaBandeja()
 		return true
+	case msgSairRegistrada != 0 && msg == msgSairRegistrada:
+		j.pedirSaida() // pedido do instalador/desinstalador (-sair)
+		return true
+	case msg == wmQueryEnd:
+		j.saindo = saidaPorFimDeSessao(true, 0) // logoff/desligar: nao pode esconder
+		return false                            // o Windows responde TRUE
+	case msg == wmEndSession:
+		j.saindo = saidaPorFimDeSessao(false, wp)
+		return false
 	}
 	return false
 }

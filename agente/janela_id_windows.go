@@ -95,6 +95,8 @@ type janelaID struct {
 	minimizado                                                                          bool
 	iconePeq                                                                            uintptr
 	naBandeja                                                                           bool
+	saindo bool
+	aviso avisoUnico
 	pronta, fim                                                                         chan struct{}
 	once                                                                                sync.Once
 }
@@ -140,7 +142,9 @@ func procJanela(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 		return 0
 	case wmClose:
-		pDestroyWindow.Call(hwnd)
+		if janelaAtual == nil || janelaAtual.hwnd != hwnd || janelaAtual.aoFechar() {
+			pDestroyWindow.Call(hwnd)
+		}
 		return 0
 	case wmDestroy:
 		if janelaAtual != nil {

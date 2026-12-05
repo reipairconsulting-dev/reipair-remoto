@@ -121,6 +121,11 @@ func (j *janelaAviso) definirTexto(texto string) {
 }
 
 func (j *janelaAviso) fechar() {
+	select {
+	case <-j.fim: // a thread ja saiu: o numero dela pode ter sido reaproveitado
+		return
+	default:
+	}
 	if j.tid != 0 {
 		pPostThreadMessage.Call(uintptr(j.tid), wmQuit, 0, 0)
 	}

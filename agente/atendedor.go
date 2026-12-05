@@ -23,6 +23,13 @@ const (
 	respSemResposta // 60 s sem clicar: recusa silenciosa (o pedido vence sozinho)
 )
 
+// semSupLocal e o que o Atendedor precisa saber do acesso sem supervisao (implementado por *SemSupervisao).
+type semSupLocal interface {
+	TemSenha() bool
+	Autorizada(lojaID string) bool
+	Autorizar(loja, ref string)
+}
+
 type Atendedor struct {
 	Comp     *Computador
 	Publicas map[string]string
@@ -30,6 +37,13 @@ type Atendedor struct {
 	Confirmar func(texto string, prazo time.Duration) respostaPedido
 	// Iniciar roda a sessao (ticket de uso unico ja em maos) e so volta quando ela termina.
 	Iniciar func(sessao, ticket string, controle bool)
+	// IniciarSemSup roda a sessao de um pedido sem_supervisao (loja ja autorizada): sem Aceitar e sem a segunda pergunta de mouse e teclado; a senha vem
+	// pelo DataChannel (sessao.go). Nulo = este programa nao atende acesso sem supervisao (o pedido e ignorado).
+	IniciarSemSup func(sessao, ticket string, controle bool, loja string)
+	// SemSup e o estado local da senha e das lojas autorizadas (nulo = recurso desligado).
+	SemSup semSupLocal
+	// PerguntarPermitir faz a pergunta "Permitir que esta loja acesse sem supervisao?" (padrao Nao) depois do Aceitar; so e chamada se ja ha senha.
+	PerguntarPermitir func(loja string) bool
 	// AoAceitar roda depois de o servidor confirmar o aceite (loja e tecnico ja conferidos): alimenta a lista "Lojas que ja acessaram este computador".
 	AoAceitar func(p servidor.Pedido)
 	Agora     func() time.Time
@@ -91,8 +105,14 @@ func (a *Atendedor) Tratar(ctx context.Context, p servidor.Pedido) {
 		return // ja ha um pedido ou uma sessao em andamento
 	}
 	defer a.ocupado.Store(false)
-	if err := p.Verificar(a.Publicas, a.Comp.ComputadorID(), a.agora()); err != nil || p.Modo != "com_aceite" {
+	if err := p.Verificar(a.Publicas, a.Comp.ComputadorID(), a.agora()); err != nil || (p.Modo != "com_aceite" && p.Modo != "sem_supervisao") {
 		log.Print("pedido de conexao ignorado: nao confere com o servidor")
+		return
+	}
+	semSup := p.Modo == "sem_supervisao"
+	if semSup && (a.SemSup == nil || a.IniciarSemSup == nil || !a.SemSup.TemSenha() || !a.SemSup.Autorizada(p.LojaID)) {
+		// Loja que o dono nao autorizou neste computador (ou computador sem senha): o pedido assinado nao basta; ninguem aceita por ele.
+		log.Print("pedido sem supervisao ignorado: loja nao autorizada neste computador")
 		return
 	}
 	prazo := time.Unix(p.Expira, 0).Sub(a.agora())
@@ -103,25 +123,43 @@ func (a *Atendedor) Tratar(ctx context.Context, p servidor.Pedido) {
 		log.Print("pedido de conexao ignorado: repetido (mesmo nonce ja tratado)")
 		return
 	}
-	switch a.Confirmar(textoPedido(p), prazo) {
-	case respAceitou:
-	case respRecusou:
-		cctx, cancel := context.WithTimeout(ctx, edgePrazo)
-		_ = a.Comp.Recusar(cctx, p.Sessao, p.Nonce, false)
-		cancel()
-		return
-	default:
-		return
+	modo := aceiteNormal
+	if semSup {
+		modo = aceiteAutomatico // sem janela Aceitar: a autorizacao do dono ja foi dada antes, de forma assinada
+	} else {
+		switch a.Confirmar(textoPedido(p), prazo) {
+		case respAceitou:
+		case respRecusou:
+			cctx, cancel := context.WithTimeout(ctx, edgePrazo)
+			_ = a.Comp.Recusar(cctx, p.Sessao, p.Nonce, false)
+			cancel()
+			return
+		default:
+			return
+		}
+		if a.SemSup != nil && a.PerguntarPermitir != nil && a.SemSup.TemSenha() && !a.SemSup.Autorizada(p.LojaID) && a.PerguntarPermitir(p.Loja) {
+			modo = aceitePermitindo
+		}
 	}
 	cctx, cancel := context.WithTimeout(ctx, edgePrazo)
-	ticket, perfil, err := a.Comp.Aceitar(cctx, p.Sessao, p.Nonce, perfilConcedidoPeloAgente())
+	r, err := a.Comp.Aceitar(cctx, p.Sessao, p.Nonce, perfilConcedidoPeloAgente(), modo)
 	cancel()
 	if err != nil {
 		log.Print(fmt.Sprintf("aceite nao concluido: %v", err))
 		return
 	}
+	if modo == aceitePermitindo && a.SemSup != nil {
+		if r.LojaRef == p.LojaID { // o servidor confirma a MESMA loja que ele assinou no pedido
+			a.SemSup.Autorizar(p.Loja, r.LojaRef) // so depois de o servidor confirmar o aceite assinado
+		}
+	}
 	if a.AoAceitar != nil {
 		a.AoAceitar(p)
 	}
-	a.Iniciar(p.Sessao, ticket, perfil.Controle && p.PerfilControle())
+	controle := r.Perfil.Controle && p.PerfilControle()
+	if semSup {
+		a.IniciarSemSup(p.Sessao, r.Ticket, controle, p.Loja)
+		return
+	}
+	a.Iniciar(p.Sessao, r.Ticket, controle)
 }

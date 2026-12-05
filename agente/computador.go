@@ -31,6 +31,14 @@ const (
 	ctxSessao         = "sessao-computador"
 	ctxAceite         = "aceite"
 	ctxRecusa         = "recusa"
+	// Acesso sem supervisao (2.3.65.25.8): cada contexto assina UM fim, assim a prova de uma acao nunca vale para outra.
+	ctxAceitePermitindo = "aceite-permitindo"     // aceite com "Permitir que esta loja acesse sem supervisao" marcado
+	ctxAceiteSemSup     = "aceite-sem-supervisao" // aceite automatico de pedido sem_supervisao (loja ja autorizada)
+	ctxSenhaDefinida    = "senha-definida"
+	ctxSenhaRemovida    = "senha-removida"
+	ctxRetirarLoja      = "retirar-loja"
+	ctxSenhaErrada      = "senha-errada"
+	ctxSenhaCorreta     = "senha-correta"
 	versaoTextoPedido = "agente-v3-2026-11-28"
 	renovarFaltando   = 48 * time.Hour // renova quando faltar 2 dias para vencer
 )
@@ -274,27 +282,111 @@ func ticketDaResposta(status int, r respostaEdge, sessao string) (string, error)
 	return r.Ticket, nil
 }
 
+// modoAceite diz como o aceite foi dado (e assinado): normal, permitindo a loja sem supervisao, ou automatico de uma loja ja autorizada.
+type modoAceite int
+
+const (
+	aceiteNormal modoAceite = iota
+	aceitePermitindo
+	aceiteAutomatico
+)
+
+func (m modoAceite) contexto() string {
+	switch m {
+	case aceitePermitindo:
+		return ctxAceitePermitindo
+	case aceiteAutomatico:
+		return ctxAceiteSemSup
+	}
+	return ctxAceite
+}
+
+// resultadoAceite e o que o servidor devolve ao aceite: o ticket do programa, o perfil efetivo e o identificador da loja (para "tirar a loja" depois).
+type resultadoAceite struct {
+	Ticket  string
+	Perfil  perfilAgente
+	LojaRef string
+}
+
 // Aceitar devolve o aceite assinado (o nonce do pedido, assinado pelo servidor, e o desafio) e recebe o ticket e o perfil efetivo.
-func (c *Computador) Aceitar(ctx context.Context, sessao, nonce string, perfil perfilAgente) (string, perfilAgente, error) {
+func (c *Computador) Aceitar(ctx context.Context, sessao, nonce string, perfil perfilAgente, modo modoAceite) (resultadoAceite, error) {
 	id := c.ComputadorID()
-	corpo, err := c.corpoProva("aceitar_pedido", ctxAceite, id, nonce, map[string]any{
-		"sessao_id": sessao, "perfil_concedido": perfil, "versao_texto": versaoTextoPedido,
-	})
+	extra := map[string]any{"sessao_id": sessao, "perfil_concedido": perfil, "versao_texto": versaoTextoPedido, "contexto_aceite": modo.contexto()}
+	if modo == aceitePermitindo {
+		extra["permitir_sem_supervisao"] = true
+	}
+	corpo, err := c.corpoProva("aceitar_pedido", modo.contexto(), id, nonce, extra)
 	if err != nil {
-		return "", perfilAgente{}, err
+		return resultadoAceite{}, err
 	}
 	status, r, err := c.Edge.post(ctx, funcConsentir, corpo)
 	if err != nil {
-		return "", perfilAgente{}, err
+		return resultadoAceite{}, err
 	}
 	t, err := ticketDaResposta(status, r, sessao)
 	if err != nil || r.Perfil == nil {
 		if err == nil {
 			err = errSessaoIndisp
 		}
-		return "", perfilAgente{}, err
+		return resultadoAceite{}, err
 	}
-	return t, *r.Perfil, nil
+	ref := strings.ToLower(r.LojaRef)
+	if !reSessaoUUID.MatchString(ref) {
+		ref = ""
+	}
+	return resultadoAceite{Ticket: t, Perfil: *r.Perfil, LojaRef: ref}, nil
+}
+
+// acaoComDesafio faz uma acao assinada com nonce emitido pelo servidor (desafio_computador) e devolve a resposta.
+func (c *Computador) acaoComDesafio(ctx context.Context, acao, contexto string, extra map[string]any) error {
+	id := c.ComputadorID()
+	if id == "" {
+		return errNaoRegistrado
+	}
+	d, err := c.desafio(ctx, id, contexto)
+	if err != nil {
+		return err
+	}
+	corpo, err := c.corpoProva(acao, contexto, id, d, extra)
+	if err != nil {
+		return err
+	}
+	status, r, err := c.Edge.post(ctx, funcConsentir, corpo)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK || !r.OK {
+		return mensagemErroEdge(status, r.Erro)
+	}
+	return nil
+}
+
+// ConfigurarSenha avisa o servidor (acao assinada) que este computador tem ou deixou de ter senha de acesso sem supervisao. Sem senha, o servidor
+// nem cria pedido sem_supervisao; ao remover, o servidor tambem tira todas as lojas autorizadas.
+func (c *Computador) ConfigurarSenha(ctx context.Context, definida bool) error {
+	ctxN := ctxSenhaRemovida
+	if definida {
+		ctxN = ctxSenhaDefinida
+	}
+	return c.acaoComDesafio(ctx, "config_senha", ctxN, map[string]any{"definida": definida})
+}
+
+// RetirarLoja avisa o servidor (acao assinada) que a loja nao pode mais entrar sem supervisao neste computador.
+func (c *Computador) RetirarLoja(ctx context.Context, ref string) error {
+	if !reSessaoUUID.MatchString(ref) {
+		return errors.New("loja sem identificador; remova a senha para tirar todas")
+	}
+	return c.acaoComDesafio(ctx, "retirar_loja", ctxRetirarLoja, map[string]any{"loja_ref": ref})
+}
+
+// SenhaResultado avisa o servidor, com prova de posse, que a senha de uma sessao sem supervisao foi digitada certa ou errada (auditoria, contagem e
+// bloqueio de 15 minutos no servidor). Melhor esforco: a conferencia e o bloqueio de verdade sao locais.
+func (c *Computador) SenhaResultado(ctx context.Context, sessao string, correta bool) error {
+	ctxN := ctxSenhaErrada
+	if correta {
+		ctxN = ctxSenhaCorreta
+	}
+	return c.acaoComDesafio(ctx, "senha_resultado", ctxN, map[string]any{"sessao_id": sessao, "correta": correta})
 }
 
 // Recusar devolve a recusa assinada (melhor esforco: se a rede falhar, o pedido vence sozinho em 60 s).

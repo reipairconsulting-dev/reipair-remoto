@@ -13,7 +13,7 @@ const sementeTeste = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
 
 func pedidoTeste() Pedido {
 	return Pedido{Kid: "t1", Computador: "11111111-2222-4333-8444-555555555555", IDPublico: "482915307",
-		Sessao: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", Loja: "Loja Teste", Tecnico: "Fulano", Modo: "com_aceite", Perfil: "controle=1",
+		Sessao: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", LojaID: "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff", Loja: "Loja Teste", Tecnico: "Fulano", Modo: "com_aceite", Perfil: "controle=1",
 		PrimeiraVez: true, Nonce: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", Emitido: 1800000000, Expira: 1800000060}
 }
 
@@ -28,12 +28,12 @@ func assinar(p Pedido) (Pedido, ed25519.PublicKey) {
 func TestVetorFixo(t *testing.T) {
 	p, pub := assinar(pedidoTeste())
 	m, _ := p.Mensagem()
-	const esperado = "reipair-remoto/v1/pedido\nt1\n11111111-2222-4333-8444-555555555555\n482915307\naaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\nLoja Teste\nFulano\ncom_aceite\ncontrole=1\n1\nAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\n1800000000\n1800000060"
+	const esperado = "reipair-remoto/v1/pedido\nt1\n11111111-2222-4333-8444-555555555555\n482915307\naaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\nbbbbbbbb-cccc-4ddd-8eee-ffffffffffff\nLoja Teste\nFulano\ncom_aceite\ncontrole=1\n1\nAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\n1800000000\n1800000060"
 	if string(m) != esperado {
 		t.Fatalf("mensagem mudou:\n%q", m)
 	}
 	// vetor de assinatura (Ed25519 e deterministico): o mesmo valor e conferido no teste TS.
-	const sigEsperada = "bBOpsybHwatPj0GsSuJNQy8VWvyBZ48Qp_xMypvVa28MXJ6m5EgzTjSE4mBfgOTxiZxaybOOm5bpiVCZ8GhnDQ"
+	const sigEsperada = "m_jpvcQ1qHRzPTln2AK2rSa8axbW2OR8IHQhrxwCTrwQtYlXkSPqp1OP3n3pQgcQiUw-gOmiWZdBxrNRwtYhBQ"
 	if p.Assinatura != sigEsperada {
 		t.Fatalf("assinatura mudou: %s", p.Assinatura)
 	}

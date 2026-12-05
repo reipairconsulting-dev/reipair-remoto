@@ -17,18 +17,31 @@ const Versao = 1
 
 // Tipos de mensagem do DataChannel "entrada".
 const (
-	MouseMover   = "mm" // x, y
-	MouseBaixo   = "md" // b, x, y
-	MouseCima    = "mu" // b, x, y
-	Rolagem      = "wh" // dx, dy, dm
-	TeclaBaixo   = "kd" // c
-	TeclaCima    = "ku" // c
-	Ping         = "ping"
-	Pong         = "pong"
-	SASRevelar   = "sas"      // agente -> tecnico, ja sobre o DTLS: n = nonce do compromisso (A1)
-	Liberado     = "liberado" // agente -> tecnico: o dono confirmou o codigo; video e entrada liberados (A2)
-	TamanhoMax   = 512        // bytes por mensagem de entrada
-	CanalEntrada = "entrada"
+	MouseMover = "mm" // x, y
+	MouseBaixo = "md" // b, x, y
+	MouseCima  = "mu" // b, x, y
+	Rolagem    = "wh" // dx, dy, dm
+	TeclaBaixo = "kd" // c
+	TeclaCima  = "ku" // c
+	Ping       = "ping"
+	Pong       = "pong"
+	SASRevelar = "sas"      // agente -> tecnico, ja sobre o DTLS: n = nonce do compromisso (A1)
+	Liberado   = "liberado" // agente -> tecnico: o dono confirmou o codigo; video e entrada liberados (A2)
+
+	// Acesso sem supervisao (2.3.65.25.8): a senha so trafega pelo DataChannel, depois do DTLS; nunca pela sinalizacao, Edge ou Worker.
+	SenhaPedir  = "senha_pedir"  // agente -> tecnico: pede a senha (totp=true se o segundo fator esta ativo)
+	Senha       = "senha"        // tecnico -> agente: s = senha, ct = codigo do autenticador (opcional)
+	SenhaOk     = "senha_ok"     // agente -> tecnico: senha conferida (logo depois vem "liberado")
+	SenhaErrada = "senha_errada" // agente -> tecnico: r = tentativas restantes
+	Bloqueado   = "bloqueado"    // agente -> tecnico: computador bloqueado ate "ate" (segundos Unix); a sessao cai
+	// Duas conferencias antes de a senha ser pedida (2.3.65.25.7 passo 7). O programa manda a SUA impressao DTLS assinada com a chave do computador e o
+	// navegador a confere com a chave publica lida do banco; o navegador manda o ATESTADO (assinado pelo servidor) da impressao DTLS dele e o programa o confere.
+	ImpressaoAgente = "imp_agente" // agente -> tecnico: sess, imp (AA:BB:...), car (carimbo, segundos Unix), sig (Ed25519 base64url)
+	Atestado        = "atestado"   // tecnico -> agente: kid, sess, imp, exp, sig (assinado pelo servidor)
+	AtestadoTamMax  = 1024         // bytes da mensagem "atestado"
+	SenhaTamMax     = 1024         // bytes da mensagem "senha" (senha de ate 128 caracteres, 4 bytes cada, mais o envelope)
+	TamanhoMax      = 512          // bytes por mensagem de entrada
+	CanalEntrada    = "entrada"
 )
 
 // Mensagem e o formato unico do DataChannel. Campos nao usados ficam zerados.
@@ -44,6 +57,21 @@ type Mensagem struct {
 	C  string  `json:"c,omitempty"`  // KeyboardEvent.code
 	TS float64 `json:"ts,omitempty"` // marca de tempo do ping, devolvida no pong
 	N  string  `json:"n,omitempty"`  // nonce (hex) revelado pelo agente na mensagem "sas"
+
+	// Acesso sem supervisao.
+	S    string `json:"s,omitempty"`    // senha digitada pelo tecnico (so na mensagem "senha"; nunca e registrada)
+	CT   string `json:"ct,omitempty"`   // codigo do autenticador (TOTP), se o segundo fator estiver ativo
+	Totp bool   `json:"totp,omitempty"` // em "senha_pedir": o segundo fator esta ativo
+	R    int    `json:"r,omitempty"`    // em "senha_errada": tentativas restantes
+	Ate  int64  `json:"ate,omitempty"`  // em "bloqueado": ate quando (segundos Unix)
+
+	// Conferencia das impressoes DTLS ("imp_agente" e "atestado").
+	Kid  string `json:"kid,omitempty"`  // kid da chave do servidor (atestado)
+	Sess string `json:"sess,omitempty"` // id da sessao
+	Imp  string `json:"imp,omitempty"`  // impressao DTLS "AA:BB:..." (32 pares)
+	Exp  int64  `json:"exp,omitempty"`  // atestado: validade (segundos Unix)
+	Car  int64  `json:"car,omitempty"`  // imp_agente: carimbo (segundos Unix)
+	Sig  string `json:"sig,omitempty"`  // assinatura Ed25519 em base64url
 }
 
 var (
@@ -92,6 +120,43 @@ func Decodificar(dados []byte) (Mensagem, error) {
 	case Ping:
 	default:
 		return m, ErrTipo
+	}
+	return m, nil
+}
+
+// ErrSenha: a mensagem "senha" esta malformada.
+var ErrSenha = errors.New("mensagem de senha invalida")
+
+// DecodificarSenha le a mensagem "senha" do tecnico (limite proprio, maior que o da entrada). Qualquer outra coisa e recusada.
+func DecodificarSenha(dados []byte) (Mensagem, error) {
+	var m Mensagem
+	if len(dados) > SenhaTamMax {
+		return m, ErrTamanho
+	}
+	if err := json.Unmarshal(dados, &m); err != nil {
+		return m, ErrSenha
+	}
+	if m.V != Versao || m.T != Senha || m.S == "" || len([]rune(m.S)) > 128 || len(m.CT) > 8 {
+		return m, ErrSenha
+	}
+	return m, nil
+}
+
+// ErrAtestado: a mensagem "atestado" esta malformada.
+var ErrAtestado = errors.New("mensagem de atestado invalida")
+
+// DecodificarAtestado le a mensagem "atestado" do tecnico (so o formato; quem confere a assinatura e o programa). Qualquer outra coisa e recusada.
+func DecodificarAtestado(dados []byte) (Mensagem, error) {
+	var m Mensagem
+	if len(dados) > AtestadoTamMax {
+		return m, ErrTamanho
+	}
+	if err := json.Unmarshal(dados, &m); err != nil {
+		return m, ErrAtestado
+	}
+	if m.V != Versao || m.T != Atestado || m.Kid == "" || len(m.Kid) > 16 || m.Sess == "" || len(m.Sess) > 64 || m.Imp == "" || len(m.Imp) > 100 ||
+		m.Exp <= 0 || m.Sig == "" || len(m.Sig) > 100 {
+		return m, ErrAtestado
 	}
 	return m, nil
 }

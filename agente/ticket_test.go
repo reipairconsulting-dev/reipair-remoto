@@ -123,7 +123,9 @@ func novoPC(t *testing.T, cert *webrtc.Certificate) *webrtc.PeerConnection {
 	if cert != nil {
 		conf.Certificates = []webrtc.Certificate{*cert}
 	}
-	pc, err := webrtc.NewPeerConnection(conf)
+	var se webrtc.SettingEngine
+	ajustarICELoopback(&se)
+	pc, err := webrtc.NewAPI(webrtc.WithSettingEngine(se)).NewPeerConnection(conf)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -35,7 +35,11 @@ type edgeAnyDesk struct {
 	credN    int
 	expCred  int64
 	hostEsp  string
+	ctxAceite  string // contexto de assinatura com que o ultimo aceitar_pedido foi aceito pela prova
+	ultimoCorpo map[string]any
 }
+
+const lojaRefTeste = "cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 
 func tickets(sessao string) string {
 	p := base64.RawURLEncoding.EncodeToString([]byte(`{"sid":"` + sessao + `"}`))
@@ -81,6 +85,7 @@ func (e *edgeAnyDesk) servir(w http.ResponseWriter, r *http.Request) {
 	acao, _ := c["acao"].(string)
 	e.mu.Lock()
 	e.chamadas[acao]++
+	e.ultimoCorpo = c
 	e.mu.Unlock()
 	resp := map[string]any{"ok": false, "erro": "link_invalido"}
 	switch acao {
@@ -102,8 +107,24 @@ func (e *edgeAnyDesk) servir(w http.ResponseWriter, r *http.Request) {
 			resp = map[string]any{"ok": true, "ticket": tickets(sessTeste)}
 		}
 	case "aceitar_pedido":
-		if e.prova(c, "aceite", compTeste, c["desafio"].(string)) && c["sessao_id"] == sessTeste && c["versao_texto"] == versaoTextoPedido {
-			resp = map[string]any{"ok": true, "perfil": map[string]any{"controle": true}, "ticket": tickets(sessTeste)}
+		for _, cx := range []string{"aceite", "aceite-permitindo", "aceite-sem-supervisao"} {
+			if e.prova(c, cx, compTeste, c["desafio"].(string)) && c["sessao_id"] == sessTeste && c["versao_texto"] == versaoTextoPedido {
+				e.ctxAceite = cx
+				resp = map[string]any{"ok": true, "perfil": map[string]any{"controle": true}, "ticket": tickets(sessTeste), "loja_ref": lojaRefTeste}
+				break
+			}
+		}
+	case "config_senha":
+		if e.prova(c, "senha-definida", compTeste, c["desafio"].(string)) || e.prova(c, "senha-removida", compTeste, c["desafio"].(string)) {
+			resp = map[string]any{"ok": true}
+		}
+	case "retirar_loja":
+		if e.prova(c, "retirar-loja", compTeste, c["desafio"].(string)) && c["loja_ref"] == lojaRefTeste {
+			resp = map[string]any{"ok": true}
+		}
+	case "senha_resultado":
+		if (e.prova(c, "senha-errada", compTeste, c["desafio"].(string)) || e.prova(c, "senha-correta", compTeste, c["desafio"].(string))) && c["sessao_id"] == sessTeste {
+			resp = map[string]any{"ok": true}
 		}
 	case "recusar_pedido":
 		if e.prova(c, "recusa", compTeste, c["desafio"].(string)) {
@@ -203,7 +224,7 @@ func pedidoAssinado(t *testing.T, mod func(*servidor.Pedido)) (servidor.Pedido, 
 	seed, _ := base64.RawURLEncoding.DecodeString("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
 	priv := ed25519.NewKeyFromSeed(seed)
 	agora := time.Now().Unix()
-	p := servidor.Pedido{Kid: "t1", Computador: compTeste, IDPublico: idTeste, Sessao: sessTeste, Loja: "Loja Teste", Tecnico: "Fulano",
+	p := servidor.Pedido{Kid: "t1", Computador: compTeste, IDPublico: idTeste, Sessao: sessTeste, LojaID: lojaRefTeste, Loja: "Loja Teste", Tecnico: "Fulano",
 		Modo: "com_aceite", Perfil: "controle=1", PrimeiraVez: true, Nonce: nonceDoPedido, Emitido: agora, Expira: agora + 60}
 	if mod != nil {
 		mod(&p)
@@ -278,7 +299,7 @@ func TestPedidoNaoConferidoNuncaApareceNaTela(t *testing.T) {
 			return y, pb
 		},
 		"chave desconhecida": func(x servidor.Pedido) (servidor.Pedido, map[string]string) { return x, map[string]string{} },
-		"sem supervisao ainda nao existe": func(x servidor.Pedido) (servidor.Pedido, map[string]string) {
+		"sem supervisao sem senha nem loja autorizada": func(x servidor.Pedido) (servidor.Pedido, map[string]string) {
 			y, pb := pedidoAssinado(t, func(q *servidor.Pedido) { q.Modo = "sem_supervisao" })
 			return y, pb
 		},

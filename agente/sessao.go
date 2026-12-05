@@ -44,6 +44,9 @@ type Sessao struct {
 	pendentes []webrtc.ICECandidateInit
 
 	logEntrada *logLimitado
+	senhaCh    chan senhaRecebida // acesso sem supervisao: tentativas de senha vindas do DataChannel
+	atestadoCh chan protocolo.Mensagem // acesso sem supervisao: atestado do tecnico (impressao DTLS assinada pelo servidor)
+	fechaFaixa func()             // acesso sem supervisao: fecha a faixa "Loja X esta acessando este computador"
 
 	avisoMu    sync.Mutex // serializa o aviso visivel contra Fechar
 	mu         sync.Mutex // protege capRodando e limites
@@ -64,7 +67,7 @@ func novaSessaoBase(cfg config, amb ambiente, enviarWS func(any)) *Sessao {
 		amb.aviso = semAviso{}
 	}
 	s := &Sessao{cfg: cfg, amb: amb, enviarWS: enviarWS, ctx: ctx, cancelar: cancelar,
-		logEntrada: novoLogLimitado(2 * time.Second)}
+		logEntrada: novoLogLimitado(2 * time.Second), senhaCh: make(chan senhaRecebida, 1), atestadoCh: make(chan protocolo.Mensagem, 1)}
 	s.retido.Store(cfg.verif != nil)
 	s.ciclo = s.cicloCaptura
 	s.espera = func() *backoff { return novoBackoff(200*time.Millisecond, 10*time.Second) }
@@ -77,6 +80,9 @@ func novaSessaoBase(cfg config, amb ambiente, enviarWS func(any)) *Sessao {
 	return s
 }
 
+// ajusteICE e nulo em producao. Os testes o definem (TestMain) para o ICE usar so 127.0.0.1.
+var ajusteICE func(*webrtc.SettingEngine)
+
 func NovaSessao(cfg config, amb ambiente, enviarWS func(any)) (*Sessao, error) {
 	me := &webrtc.MediaEngine{}
 	if err := me.RegisterDefaultCodecs(); err != nil {
@@ -86,7 +92,13 @@ func NovaSessao(cfg config, amb ambiente, enviarWS func(any)) (*Sessao, error) {
 	if err := webrtc.RegisterDefaultInterceptors(me, ir); err != nil {
 		return nil, err
 	}
-	api := webrtc.NewAPI(webrtc.WithMediaEngine(me), webrtc.WithInterceptorRegistry(ir))
+	opcoes := []func(*webrtc.API){webrtc.WithMediaEngine(me), webrtc.WithInterceptorRegistry(ir)}
+	if ajusteICE != nil { // so os testes definem: ICE restrito ao loopback, sem abrir socket em todas as interfaces
+		var se webrtc.SettingEngine
+		ajusteICE(&se)
+		opcoes = append(opcoes, webrtc.WithSettingEngine(se))
+	}
+	api := webrtc.NewAPI(opcoes...)
 	conf := webrtc.Configuration{}
 	if cfg.certificado != nil { // A3: certificado estavel por conexao de sinalizacao
 		conf.Certificates = []webrtc.Certificate{*cfg.certificado}
@@ -149,7 +161,9 @@ func NovaSessao(cfg config, amb ambiente, enviarWS func(any)) (*Sessao, error) {
 			return
 		}
 		log.Printf("DataChannel %q aberto", dc.Label())
-		if s.cfg.verif != nil {
+		if s.cfg.semSup != nil && s.cfg.verif != nil {
+			s.semSupAoAbrirCanal(dc) // sem supervisao: revela o nonce e pede a SENHA ao tecnico (nao ha dono para confirmar o codigo)
+		} else if s.cfg.verif != nil {
 			s.aoAbrirCanal(dc) // A1/A2: revela o nonce e pede ao dono que confirme o codigo
 		}
 		if d := s.desp.Load(); d != nil {
@@ -157,6 +171,9 @@ func NovaSessao(cfg config, amb ambiente, enviarWS func(any)) (*Sessao, error) {
 		}
 		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 			if !msg.IsString {
+				return
+			}
+			if s.aoMensagemSenha(msg.Data) || s.aoMensagemAtestado(msg.Data) {
 				return
 			}
 			s.tratarMensagem(msg.Data, func(texto string) { _ = dc.SendText(texto) })
@@ -176,6 +193,10 @@ func NovaSessao(cfg config, amb ambiente, enviarWS func(any)) (*Sessao, error) {
 // ao dono do computador (sem bloquear a sinalizacao).
 func (s *Sessao) iniciar() {
 	s.amb.aviso.Atualizar(true, false)
+	if s.cfg.semSup != nil && s.amb.faixaSem != nil {
+		// Faixa fixa em TODA sessao sem supervisao: "Loja X esta acessando este computador [Encerrar]". So avisa; Encerrar fecha a sessao.
+		s.fechaFaixa = s.amb.faixaSem(s.cfg.semSup.Loja, func() { go s.Fechar() })
+	}
 	if s.cfg.verif != nil {
 		log.Print("aguardando o dono confirmar o codigo de verificacao (video e entrada retidos)")
 		s.vigiarConfirmacao()
@@ -194,6 +215,11 @@ func (s *Sessao) pedirEntrada() {
 		log.Print("dono do computador NAO liberou o controle: o tecnico so ve a tela")
 		return
 	}
+	s.ligarEntrada()
+}
+
+// ligarEntrada liga o despachante de mouse e teclado. Na sessao assistida so roda depois do "Sim" local (S3); na sessao sem supervisao, depois da senha certa.
+func (s *Sessao) ligarEntrada() {
 	if s.fechada.Load() {
 		return
 	}
@@ -383,4 +409,8 @@ func (s *Sessao) Fechar() {
 	s.avisoMu.Lock()
 	s.amb.aviso.Atualizar(false, false)
 	s.avisoMu.Unlock()
+	if f := s.fechaFaixa; f != nil {
+		s.fechaFaixa = nil
+		f()
+	}
 }

@@ -10,7 +10,7 @@ import (
 
 type janelaConsole struct{ fim chan struct{} }
 
-func abrirJanelaPrincipal() telaPrincipal {
+func abrirJanelaPrincipal(bool) telaPrincipal {
 	j := &janelaConsole{fim: make(chan struct{})}
 	go func() {
 		s := make(chan os.Signal, 1)
@@ -30,5 +30,8 @@ func (j *janelaConsole) Aceitos(linhas []string) {
 	}
 }
 func (j *janelaConsole) Estado(estado string) { fmt.Println(estado) }
+func (j *janelaConsole) SemSupervisao(comandosSemSup, estadoSemSup) {}
+func (j *janelaConsole) AtualizarSemSup(estadoSemSup)               {}
+func (j *janelaConsole) LiberarFirewall(func())                       {}
 func (j *janelaConsole) Fim() <-chan struct{} { return j.fim }
 func (j *janelaConsole) Fechar()              {}

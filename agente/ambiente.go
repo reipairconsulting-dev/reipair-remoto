@@ -25,6 +25,8 @@ type ambiente struct {
 	confirmarCodigo func(codigo string) bool
 	// aviso e o indicador visivel de sessao ativa.
 	aviso indicador
+	// faixaSem mostra a faixa fixa do acesso sem supervisao ("Loja X esta acessando este computador [Encerrar]") e devolve a funcao que a fecha.
+	faixaSem func(loja string, encerrar func()) (fechar func())
 	// limites devolve o retangulo atual do monitor capturado.
 	limites func() (image.Rectangle, error)
 	// geometria monta a geometria de entrada para o monitor.

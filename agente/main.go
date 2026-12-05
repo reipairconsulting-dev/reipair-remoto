@@ -37,6 +37,10 @@ type config struct {
 	edge        string              // base das Edge Functions (fixa em producao)
 	certificado *webrtc.Certificate // A3: um certificado DTLS por conexao de sinalizacao (so com -ticket)
 	verif       *verificacao        // A1/A2: compromisso e codigo da sessao em curso (so com -ticket)
+	semSup      *semSupSessao       // acesso sem supervisao: senha pelo DataChannel no lugar da confirmacao do codigo (nulo = sessao assistida)
+	liberarFW   bool                // so cria as regras do Firewall (relancado elevado) e sai
+	ligarInicio bool                // so liga o inicio junto com o Windows (HKCU Run) e sai: o instalador o chama COMO O USUARIO original, nunca elevado
+	minimizado  bool                // abre a janela minimizada (inicio junto com o Windows)
 	fonte       FonteTicket         // nao nulo quando -ticket: entra no Worker com o ticket rr1
 	fps         int
 	kbps        int
@@ -79,7 +83,19 @@ func main() {
 	flag.BoolVar(&c.adaptativo, "adaptativo", true, "taxa de bits adaptativa (tela parada, escritorio, video, perda)")
 	flag.BoolVar(&c.cursor, "cursor", true, "desenha o ponteiro do mouse no video (o DXGI nao captura)")
 	flag.DurationVar(&c.keepalive, "keepalive", time.Second, "intervalo do quadro de manutencao com a tela parada")
+	flag.BoolVar(&c.minimizado, "minimizado", false, "abre a janela minimizada na barra de tarefas (usado pelo inicio junto com o Windows)")
+	flag.BoolVar(&c.liberarFW, "liberar-firewall", false, "cria as regras do Firewall do Windows para este executavel (exige administrador) e sai")
+	flag.BoolVar(&c.ligarInicio, "ligar-inicio", false, "liga \"Iniciar junto com o Windows\" para o usuario que o executa (HKCU Run) e sai")
 	flag.Parse()
+	if c.ligarInicio {
+		if err := novoInicioAutomatico().Ligar(); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	if c.liberarFW {
+		os.Exit(executarLiberacaoFirewall())
+	}
 
 	if !c.computador && !c.parear && c.ticket == "" && c.sala == "" && !construcaoDeTeste {
 		c.computador = true // defesa: em producao nunca cai no laboratorio

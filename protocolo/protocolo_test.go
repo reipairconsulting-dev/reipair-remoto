@@ -137,3 +137,54 @@ func TestTipoRepassavel(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodificarSenha(t *testing.T) {
+	ok := []byte(`{"v":1,"t":"senha","s":"uma senha qualquer","ct":"123456"}`)
+	m, err := DecodificarSenha(ok)
+	if err != nil || m.S != "uma senha qualquer" || m.CT != "123456" {
+		t.Fatalf("senha valida: %+v %v", m, err)
+	}
+	ruins := map[string]string{
+		"sem senha":     `{"v":1,"t":"senha"}`,
+		"outro tipo":    `{"v":1,"t":"kd","s":"x"}`,
+		"outra versao":  `{"v":2,"t":"senha","s":"x"}`,
+		"codigo grande": `{"v":1,"t":"senha","s":"x","ct":"123456789"}`,
+		"nao e json":    `senha`,
+	}
+	for nome, txt := range ruins {
+		if _, err := DecodificarSenha([]byte(txt)); err == nil {
+			t.Errorf("%s: deveria recusar", nome)
+		}
+	}
+	if _, err := DecodificarSenha(append([]byte(`{"v":1,"t":"senha","s":"`), make([]byte, SenhaTamMax)...)); err == nil {
+		t.Error("mensagem acima do limite deveria ser recusada")
+	}
+	// a mensagem de entrada comum nunca aceita o tipo senha
+	if _, err := Decodificar(ok); err == nil {
+		t.Error("Decodificar (entrada) nao pode aceitar mensagem de senha")
+	}
+}
+
+func TestDecodificarAtestado(t *testing.T) {
+	ok := []byte(`{"v":1,"t":"atestado","kid":"s1","sess":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","imp":"00:01","exp":1800000090,"sig":"abc"}`)
+	m, err := DecodificarAtestado(ok)
+	if err != nil || m.Kid != "s1" || m.Exp != 1800000090 || m.Sig != "abc" {
+		t.Fatalf("atestado valido: %+v %v", m, err)
+	}
+	ruins := map[string]string{
+		"tipo errado":    `{"v":1,"t":"senha","kid":"s1","sess":"x","imp":"y","exp":1,"sig":"z"}`,
+		"versao":         `{"v":2,"t":"atestado","kid":"s1","sess":"x","imp":"y","exp":1,"sig":"z"}`,
+		"sem assinatura": `{"v":1,"t":"atestado","kid":"s1","sess":"x","imp":"y","exp":1}`,
+		"sem validade":   `{"v":1,"t":"atestado","kid":"s1","sess":"x","imp":"y","sig":"z"}`,
+		"kid longo":      `{"v":1,"t":"atestado","kid":"01234567890123456","sess":"x","imp":"y","exp":1,"sig":"z"}`,
+		"lixo":           `nada`,
+	}
+	for nome, j := range ruins {
+		if _, err := DecodificarAtestado([]byte(j)); err == nil {
+			t.Errorf("%s: deveria ser recusado", nome)
+		}
+	}
+	if _, err := DecodificarAtestado(make([]byte, AtestadoTamMax+1)); err == nil {
+		t.Error("grande demais")
+	}
+}

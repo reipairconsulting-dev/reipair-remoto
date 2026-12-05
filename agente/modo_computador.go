@@ -20,13 +20,16 @@ import (
 // servidor e, quando chega um pedido ASSINADO pelo servidor, pergunta Aceitar/Recusar com a loja e o tecnico conferidos. Aceitou: entra na sessao ja
 // existente (WebRTC, codigo de verificacao, liberado, video) com as travas de sempre (faixa de aviso, controle numa segunda pergunta).
 
-const versaoPrograma = "0.3.1-r3b"
+const versaoPrograma = "0.4.0"
 
 // telaPrincipal e a janela do programa (Win32 no Windows; console nos testes e fora dele).
 type telaPrincipal interface {
 	Mostrar(id, estado string)
 	Estado(estado string)
-	Aceitos(linhas []string) // lojas e tecnicos ja aceitos neste computador (aceitos.go)
+	Aceitos(linhas []string)                          // lojas e tecnicos ja aceitos neste computador (aceitos.go)
+	SemSupervisao(cmd comandosSemSup, e estadoSemSup) // acesso sem supervisao (senha, lojas autorizadas, inicio com o Windows)
+	AtualizarSemSup(e estadoSemSup)
+	LiberarFirewall(f func()) // botao "Liberar no firewall"
 	Fim() <-chan struct{}
 	Fechar()
 }
@@ -99,7 +102,7 @@ func executarSessao(ctx context.Context, cfg config, amb ambiente) {
 }
 
 func rodarComputador(c config) {
-	tela := abrirJanelaPrincipal()
+	tela := abrirJanelaPrincipal(c.minimizado)
 	defer tela.Fechar()
 	ctx, cancelar := context.WithCancel(context.Background())
 	defer cancelar()
@@ -114,6 +117,8 @@ func rodarComputador(c config) {
 	if !construcaoDeTeste {
 		configurarLog(pasta) // producao abre sem console (-H=windowsgui): o log vai para remoto.log (tamanho limitado)
 	}
+	tela.LiberarFirewall(liberarFirewallPeloBotao)
+	go verificarFirewallNaAbertura(pasta)
 	tela.Aceitos(linhasAceitos(lerAceitos(pasta)))
 	chave, err := ChaveLocal(pasta, dispositivo.CofreDPAPIUsuario{})
 	if err != nil {
@@ -154,9 +159,47 @@ func rodarComputador(c config) {
 		return
 	}
 
-	at := &Atendedor{Comp: comp, Publicas: servidor.Publicas, Confirmar: confirmarPedidoLocal}
+	// Acesso sem supervisao (portatil): senha local (Argon2id, DPAPI do usuario), lojas autorizadas e inicio junto com o Windows.
+	ss := novaSemSupervisao(pasta, dispositivo.CofreDPAPIUsuario{}, novoInicioAutomatico())
+	painel := &painelSemSup{comp: comp, ss: ss, tela: tela, ctx: ctx}
+	tela.SemSupervisao(painel, painel.estado(""))
+
+	at := &Atendedor{Comp: comp, Publicas: servidor.Publicas, Confirmar: confirmarPedidoLocal, SemSup: ss, PerguntarPermitir: perguntarPermitirSemSupervisao}
 	at.AoAceitar = func(p servidor.Pedido) {
 		tela.Aceitos(linhasAceitos(registrarAceito(pasta, p.Loja, p.Tecnico, time.Now())))
+		tela.AtualizarSemSup(painel.estado("")) // o aceite pode ter autorizado a loja
+	}
+	at.IniciarSemSup = func(sessao, ticket string, controle bool, loja string) {
+		cfg := base
+		cfg.entrada = controle
+		cfg.sessaoUnica = true
+		cfg.fonte = &fonteComputador{comp: comp, sessao: sessao, primeiro: ticket}
+		cfg.semSup = &semSupSessao{
+			Loja: loja, Verificar: ss.Verificar, TOTP: ss.TOTPAtivo(),
+			// Passo 7 de 2.3.65.25.7: atestado do tecnico conferido com a chave FIXA do servidor e a impressao DTLS do programa assinada com a chave do computador.
+			Publicas: servidor.Publicas,
+			AssinarImpressao: func(sessaoID, impressao string, carimbo int64) ([]byte, error) {
+				return chave.AssinarImpressaoDTLS(comp.ComputadorID(), sessaoID, impressao, carimbo)
+			},
+			Resultado: func(correta bool) {
+				cctx, cancel := context.WithTimeout(ctx, edgePrazo)
+				defer cancel()
+				if err := comp.SenhaResultado(cctx, sessao, correta); err != nil {
+					log.Printf("aviso de senha ao servidor: %v", err)
+				}
+			},
+		}
+		amb := amb0
+		amb.aviso = novoAviso()
+		amb.injetor, amb.confirmar = nil, nil
+		amb.faixaSem = faixaSemSupervisao
+		if controle {
+			amb.injetor = entrada.NovoSendInput() // sem segunda pergunta: a senha certa libera video e controle (2.3.65.25.8 item 7)
+		}
+		amb.aviso.Atualizar(false, false)
+		tela.Estado("Sessão sem supervisão em andamento. Uma faixa de aviso fica no topo da tela.")
+		executarSessao(ctx, cfg, amb)
+		tela.Estado("Pronto: o técnico pode pedir acesso com o ID acima.")
 	}
 	at.Iniciar = func(sessao, ticket string, controle bool) {
 		cfg := base
@@ -198,4 +241,88 @@ func rodarComputador(c config) {
 		Log:           log.Printf,
 	}
 	_ = p.Rodar(ctx) // reconecta com espera crescente (1 s a 30 s) ate a janela ser fechada
+}
+
+// painelSemSup liga os botoes da janela a regra (semsupervisao.go) e ao servidor. Cada acao que muda o que o servidor pode fazer e uma acao ASSINADA
+// com a chave do computador (prova de posse); se o servidor nao confirma, o programa desfaz o passo local para os dois lados nao divergirem.
+type painelSemSup struct {
+	comp *Computador
+	ss   *SemSupervisao
+	tela telaPrincipal
+	ctx  context.Context
+}
+
+func (p *painelSemSup) estado(msg string) estadoSemSup {
+	var nomes []string
+	for _, l := range p.ss.Lojas() {
+		nomes = append(nomes, l.Loja)
+	}
+	return estadoSemSup{TemSenha: p.ss.TemSenha(), Lojas: nomes, Inicio: p.ss.InicioLigado(), Mensagem: msg}
+}
+
+func (p *painelSemSup) prazo() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(p.ctx, edgePrazo)
+}
+
+func (p *painelSemSup) Criar(senha, confirmacao string, inicio bool) error {
+	aviso, err := p.ss.Criar(p.comp.ComputadorID(), senha, confirmacao, inicio)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := p.prazo()
+	defer cancel()
+	if err := p.comp.ConfigurarSenha(ctx, true); err != nil {
+		_ = p.ss.Remover() // sem o servidor ciente, a senha nao serve: desfaz
+		return errors.New("não foi possível avisar o servidor; confira a internet e tente de novo")
+	}
+	msg := "Senha criada. Agora, quando uma loja pedir acesso, você poderá permitir que ela entre sem supervisão."
+	if aviso != "" {
+		msg = aviso
+	}
+	p.tela.AtualizarSemSup(p.estado(msg))
+	return nil
+}
+
+func (p *painelSemSup) Remover() error {
+	ctx, cancel := p.prazo()
+	defer cancel()
+	if err := p.comp.ConfigurarSenha(ctx, false); err != nil {
+		return errors.New("sem conexão com o servidor; tente de novo")
+	}
+	if err := p.ss.Remover(); err != nil {
+		return err
+	}
+	p.tela.AtualizarSemSup(p.estado("Senha removida. Toda loja volta a precisar do seu Aceitar."))
+	return nil
+}
+
+func (p *painelSemSup) TirarLoja(loja string) error {
+	ref := ""
+	for _, l := range p.ss.Lojas() {
+		if l.Loja == loja {
+			ref = l.Ref
+		}
+	}
+	if ref != "" {
+		ctx, cancel := p.prazo()
+		defer cancel()
+		if err := p.comp.RetirarLoja(ctx, ref); err != nil {
+			return errors.New("sem conexão com o servidor; tente de novo")
+		}
+	}
+	p.ss.Tirar(loja)
+	msg := "Loja tirada: ela volta a precisar do seu Aceitar."
+	if ref == "" {
+		msg = "Loja tirada deste computador. Para tirá-la também no servidor, remova a senha."
+	}
+	p.tela.AtualizarSemSup(p.estado(msg))
+	return nil
+}
+
+func (p *painelSemSup) DefinirInicio(ligar bool) error {
+	if err := p.ss.DefinirInicio(ligar); err != nil {
+		p.tela.AtualizarSemSup(p.estado(""))
+		return err
+	}
+	return nil
 }

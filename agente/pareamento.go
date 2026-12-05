@@ -146,6 +146,7 @@ type respostaEdge struct {
 	IDPublico    string `json:"id_publico"`
 	Credencial   string `json:"credencial"`
 	Desafio      string `json:"desafio"`
+	LojaRef      string `json:"loja_ref"` // aceite: identificador da loja (so para "tirar a loja" depois)
 }
 
 // infoSessao e o que a pagina de consentimento do programa mostra ao dono (A2): quem pede e o que pede.

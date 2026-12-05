@@ -12,6 +12,7 @@ import (
 
 	"github.com/pion/webrtc/v4"
 
+	"github.com/reipair/reipair-remoto/agente/permanente/dispositivo"
 	"github.com/reipair/reipair-remoto/protocolo"
 )
 
@@ -35,8 +36,9 @@ type verificacao struct {
 	nonce       string // 16 bytes em hex minusculo; so sai pelo DataChannel depois do DTLS
 	compromisso string
 
-	mu     sync.Mutex
-	codigo string
+	mu        sync.Mutex
+	codigo    string
+	impAgente string // impressao DTLS da resposta do agente ("sha-256 AA:BB:...")
 }
 
 // novaVerificacao confere a impressao DTLS da oferta e sorteia o nonce com crypto/rand.
@@ -61,6 +63,7 @@ func (v *verificacao) Responder(respostaSDP string) error {
 	}
 	v.mu.Lock()
 	v.codigo = protocolo.CodigoVerificacao(v.sid, v.impTecnico, imp, v.nonce)
+	v.impAgente = imp
 	v.mu.Unlock()
 	return nil
 }
@@ -69,6 +72,20 @@ func (v *verificacao) Codigo() string {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.codigo
+}
+
+// impressoes devolve as impressoes DTLS do tecnico (oferta) e do agente (resposta) no formato AA:BB:... das mensagens assinadas.
+func (v *verificacao) impressoes() (tecnico, agente string, err error) {
+	v.mu.Lock()
+	t, a := v.impTecnico, v.impAgente
+	v.mu.Unlock()
+	if t, err = dispositivo.NormalizarImpressaoDTLS(t); err != nil {
+		return "", "", err
+	}
+	if a, err = dispositivo.NormalizarImpressaoDTLS(a); err != nil {
+		return "", "", err
+	}
+	return t, a, nil
 }
 
 func (v *verificacao) Compromisso() string { return v.compromisso }

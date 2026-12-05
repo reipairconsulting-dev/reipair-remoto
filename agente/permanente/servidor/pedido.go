@@ -27,6 +27,7 @@ type Pedido struct {
 	Computador  string `json:"computador"`
 	IDPublico   string `json:"id_publico"`
 	Sessao      string `json:"sessao"`
+	LojaID      string `json:"loja_id"` // uuid da loja (e este valor, nao o nome, que o programa guarda e compara)
 	Loja        string `json:"loja"`
 	Tecnico     string `json:"tecnico"`
 	Modo        string `json:"modo"`   // com_aceite | sem_supervisao
@@ -61,7 +62,7 @@ func limpo(s string, max int) bool {
 //	reipair-remoto/v1/pedido\n<kid>\n<computador>\n<id_publico>\n<sessao>\n<loja>\n<tecnico>\n<modo>\n<perfil>\n<primeira_vez 0|1>\n<nonce>\n<emitido>\n<expira>
 func (p Pedido) Mensagem() ([]byte, error) {
 	switch {
-	case !limpo(p.Kid, 16), !reUUID.MatchString(p.Computador), !reID.MatchString(p.IDPublico), !reUUID.MatchString(p.Sessao),
+	case !limpo(p.Kid, 16), !reUUID.MatchString(p.Computador), !reID.MatchString(p.IDPublico), !reUUID.MatchString(p.Sessao), !reUUID.MatchString(p.LojaID),
 		!limpo(p.Loja, 120), !limpo(p.Tecnico, 120), p.Modo != "com_aceite" && p.Modo != "sem_supervisao",
 		p.Perfil != "controle=0" && p.Perfil != "controle=1", !reB64.MatchString(p.Nonce), p.Emitido <= 0, p.Expira <= p.Emitido:
 		return nil, errors.New("pedido malformado")
@@ -70,7 +71,7 @@ func (p Pedido) Mensagem() ([]byte, error) {
 	if p.PrimeiraVez {
 		pv = "1"
 	}
-	return []byte(strings.Join([]string{PrefixoPedido, p.Kid, p.Computador, p.IDPublico, p.Sessao, p.Loja, p.Tecnico, p.Modo, p.Perfil, pv,
+	return []byte(strings.Join([]string{PrefixoPedido, p.Kid, p.Computador, p.IDPublico, p.Sessao, p.LojaID, p.Loja, p.Tecnico, p.Modo, p.Perfil, pv,
 		p.Nonce, strconv.FormatInt(p.Emitido, 10), strconv.FormatInt(p.Expira, 10)}, "\n")), nil
 }
 

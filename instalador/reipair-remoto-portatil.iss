@@ -1,0 +1,91 @@
+; Instalador do ReiPair Remoto (programa com janela, usuario logado), 2.3.65.25.19. Arquivo so ASCII de proposito.
+; Ferramenta: Inno Setup 6 (mesma do instalador do acesso permanente; ver LICENCAS-TERCEIROS.md).
+;
+; Compilar (depois de gerar dist\ReiPairRemoto.exe):
+;   iscc instalador\reipair-remoto-portatil.iss
+;   (saida: instalador\saida\ReiPairRemotoSetup.exe)
+;
+; O instalador roda elevado (UAC uma vez). Cria UMA regra do Firewall do Windows chamada "ReiPair Remoto": ENTRADA, UDP, presa ao caminho do
+; programa instalado, perfis Privado e Publico (sem entrada TCP e sem regra de saida). Antes de criar, apaga a de mesmo nome E mesmo caminho
+; (nunca duplica e nunca apaga a regra da copia portatil); a desinstalacao apaga so a deste caminho. O netsh e chamado pela pasta do sistema.
+; "Iniciar junto com o Windows": a entrada HKCU Run e criada pelo PROPRIO programa (--ligar-inicio) rodando como o usuario original, nunca por este
+; instalador elevado (que gravaria no HKCU do administrador). A desinstalacao sempre apaga o valor ReiPairRemoto do HKCU Run.
+; Sem assinatura de codigo: o Windows mostra o aviso do SmartScreen.
+
+#define NomeApp "ReiPair Remoto"
+#define Versao "0.4.0"
+#define Regra "ReiPair Remoto"
+
+[Setup]
+AppId={{7E2D9B64-3A15-4F8C-A1D0-5C6B8E9F2A47}
+AppName={#NomeApp}
+AppVersion={#Versao}
+AppPublisher=Grupo ReiPair
+DefaultDirName={autopf}\ReiPair Remoto
+DisableDirPage=yes
+DefaultGroupName=ReiPair Remoto
+DisableProgramGroupPage=yes
+PrivilegesRequired=admin
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir=saida
+OutputBaseFilename=ReiPairRemotoSetup
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+UninstallDisplayName={#NomeApp}
+CloseApplications=yes
+
+[Languages]
+Name: "br"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
+
+[Tasks]
+; Mesma entrada que a caixa "Iniciar o ReiPair Remoto junto com o Windows" do programa (HKCU Run, valor ReiPairRemoto, abre minimizado).
+Name: "iniciar"; Description: "Iniciar o ReiPair Remoto junto com o Windows"; GroupDescription: "Opcoes:"; Flags: checkedonce
+
+[Files]
+Source: "..\dist\ReiPairRemoto.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENCAS-TERCEIROS.md"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\ReiPair Remoto"; Filename: "{app}\ReiPairRemoto.exe"
+
+[Run]
+; Como o usuario que abriu o instalador (nao como administrador): e o HKCU dele que recebe a entrada.
+Filename: "{app}\ReiPairRemoto.exe"; Parameters: "--ligar-inicio"; Tasks: iniciar; Flags: runasoriginaluser runhidden waituntilterminated
+Filename: "{app}\ReiPairRemoto.exe"; Description: "Abrir o ReiPair Remoto"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function Netsh(const Params: String): Boolean;
+var
+  Codigo: Integer;
+begin
+  Result := Exec(ExpandConstant('{sys}\netsh.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, Codigo) and (Codigo = 0);
+end;
+
+function CaminhoDoPrograma: String;
+begin
+  Result := ExpandConstant('{app}\ReiPairRemoto.exe');
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+  begin
+    { Apaga a regra de mesmo nome E mesmo caminho antes: nunca duplica e nao mexe na regra de outra copia. Sem regra antiga o netsh devolve erro, ignorado. }
+    Netsh('advfirewall firewall delete rule name="{#Regra}" program="' + CaminhoDoPrograma + '"');
+    if not Netsh('advfirewall firewall add rule name="{#Regra}" dir=in action=allow program="' + CaminhoDoPrograma +
+         '" protocol=UDP profile=private,public enable=yes') then
+      MsgBox('Nao foi possivel criar a regra do Firewall (entrada UDP). O programa funciona mesmo assim; use o botao "Liberar no firewall" dentro dele.', mbInformation, MB_OK);
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    Netsh('advfirewall firewall delete rule name="{#Regra}" program="' + CaminhoDoPrograma + '"');
+    { Sempre apaga a entrada de inicio do usuario (quem a criou foi o proprio programa; o valor pode existir mesmo se a tarefa nao foi marcada). }
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'ReiPairRemoto');
+  end;
+end;

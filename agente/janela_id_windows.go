@@ -54,10 +54,17 @@ const (
 	wmSetFont       = 0x0030
 	swShow          = 5
 	idCopiar        = 1001
+	idSSCriar       = 1002
+	idSSRemover     = 1003
+	idSSLista       = 1004
+	idSSTirar       = 1005
+	idSSInicio      = 1006
+	idLiberarFW     = 1007
+	swShowMinNoAct  = 7
 	cfUnicodeText   = 13
 	gmemMoveable    = 0x0002
 	larguraJanela   = 440
-	alturaJanela    = 410
+	alturaJanela    = 690
 	idIconePrograma = 1 // recurso do icone em rsrc_windows_amd64.syso (favicon da ReiPair)
 	tituloJanelaID  = "ReiPair Remoto"
 )
@@ -79,16 +86,22 @@ type wndClassEx struct {
 
 type janelaID struct {
 	hwnd, hID, hStatus, hAceitos uintptr
-	tid                          uint32
-	idTexto                      string
-	pronta, fim                  chan struct{}
-	once                         sync.Once
+	// acesso sem supervisao
+	hSSEstado, hSSCriar, hSSRemover, hSSTitLista, hSSLista, hSSTirar, hSSInicio, hSSMsg uintptr
+	cmd                                                                                 comandosSemSup
+	aoLiberarFW                                                                         func()
+	lojasSS                                                                             []string
+	tid                                                                                 uint32
+	idTexto                                                                             string
+	minimizado                                                                          bool
+	pronta, fim                                                                         chan struct{}
+	once                                                                                sync.Once
 }
 
 var janelaAtual *janelaID
 
-func novaJanelaID() *janelaID {
-	j := &janelaID{pronta: make(chan struct{}), fim: make(chan struct{})}
+func novaJanelaID(minimizado bool) *janelaID {
+	j := &janelaID{pronta: make(chan struct{}), fim: make(chan struct{}), minimizado: minimizado}
 	janelaAtual = j
 	go j.laco()
 	select {
@@ -118,8 +131,8 @@ func fonte(altura int, peso int) uintptr {
 func procJanela(hwnd, msg, wp, lp uintptr) uintptr {
 	switch msg {
 	case wmCommand:
-		if wp&0xFFFF == idCopiar && janelaAtual != nil {
-			copiarTexto(janelaAtual.idTexto)
+		if janelaAtual != nil {
+			janelaAtual.aoComando(wp&0xFFFF, (wp>>16)&0xFFFF)
 		}
 		return 0
 	case wmClose:
@@ -192,10 +205,26 @@ func (j *janelaID) laco() {
 	j.filho("STATIC", "Passe este ID ao técnico. Cada pedido de acesso mostra o nome da loja e do técnico "+
 		"e só abre se você clicar em Aceitar.", ssLeft, 24, 156, 390, 54, 0, fm)
 	j.filho("BUTTON", "Copiar ID", wsTabStop|bsPushButton, 24, 218, 130, 32, idCopiar, fp)
+	j.filho("BUTTON", "Liberar no firewall", wsTabStop|bsPushButton, 164, 218, 170, 32, idLiberarFW, fp)
 	j.filho("STATIC", "Lojas que já acessaram este computador", ssLeft, 24, 266, 390, 22, 0, fp)
-	j.hAceitos = j.filho("STATIC", "Nenhuma ainda.", ssLeft, 24, 290, 390, 80, 0, fm)
-	pShowWindow.Call(h, swShow)
-	pSetForegroundWnd.Call(h)
+	j.hAceitos = j.filho("STATIC", "Nenhuma ainda.", ssLeft, 24, 290, 390, 60, 0, fm)
+	// Acesso sem supervisao (2.3.65.25.8): senha criada neste computador, lojas autorizadas e inicio junto com o Windows.
+	j.filho("STATIC", "Acesso sem supervisão", ssLeft, 24, 358, 390, 22, 0, fp)
+	j.hSSEstado = j.filho("STATIC", "Desligado. Toda loja precisa do seu Aceitar.", ssLeft, 24, 382, 390, 36, 0, fm)
+	j.hSSCriar = j.filho("BUTTON", "Permitir acesso sem supervisão...", wsTabStop|bsPushButton, 24, 422, 260, 30, idSSCriar, fp)
+	j.hSSRemover = j.filho("BUTTON", "Remover senha", wsTabStop|bsPushButton, 24, 422, 150, 30, idSSRemover, fp)
+	j.hSSTitLista = j.filho("STATIC", "Lojas autorizadas (selecione para tirar)", ssLeft, 24, 458, 390, 20, 0, fm)
+	j.hSSLista = j.filho("LISTBOX", "", wsTabStop|lbsNotify|wsVScroll|wsBorder, 24, 480, 390, 52, idSSLista, fm)
+	j.hSSTirar = j.filho("BUTTON", "Tirar loja selecionada", wsTabStop|bsPushButton, 24, 536, 200, 26, idSSTirar, fm)
+	j.hSSInicio = j.filho("BUTTON", "Iniciar o ReiPair Remoto junto com o Windows", wsTabStop|bsAutoCheckbox, 24, 568, 390, 22, idSSInicio, fm)
+	j.hSSMsg = j.filho("STATIC", "", ssLeft, 24, 594, 390, 34, 0, fm)
+	j.mostrarSS(estadoSemSup{})
+	if j.minimizado {
+		pShowWindow.Call(h, swShowMinNoAct) // iniciado pelo Windows: abre na barra de tarefas, sem roubar o foco
+	} else {
+		pShowWindow.Call(h, swShow)
+		pSetForegroundWnd.Call(h)
+	}
 	close(j.pronta)
 	var m mensagemWin
 	for {
@@ -242,9 +271,117 @@ func (j *janelaID) Fim() <-chan struct{} { return j.fim }
 
 // Fechar manda a janela encerrar.
 func (j *janelaID) Fechar() {
+	select {
+	case <-j.fim: // a thread ja saiu: o numero dela pode ter sido reaproveitado por outra
+		return
+	default:
+	}
 	if j.tid != 0 {
 		pPostThreadMessage.Call(uintptr(j.tid), wmQuit, 0, 0)
 	}
 }
 
-func abrirJanelaPrincipal() telaPrincipal { return novaJanelaID() }
+// ---- Acesso sem supervisao na janela ----
+
+func mostrar(h uintptr, ver bool) {
+	if h == 0 {
+		return
+	}
+	cmd := uintptr(0) // SW_HIDE
+	if ver {
+		cmd = swShow
+	}
+	pShowWindow.Call(h, cmd)
+}
+
+// mostrarSS poe o estado do acesso sem supervisao nos controles (pode rodar fora da thread da janela: so manda mensagens).
+func (j *janelaID) mostrarSS(e estadoSemSup) {
+	j.lojasSS = e.Lojas
+	if e.TemSenha {
+		j.texto(j.hSSEstado, "Ligado. Só lojas que você autorizou entram sem o seu Aceitar, e só com a senha, enquanto este programa estiver aberto.")
+	} else {
+		j.texto(j.hSSEstado, "Desligado. Toda loja precisa do seu Aceitar.")
+	}
+	mostrar(j.hSSCriar, !e.TemSenha)
+	mostrar(j.hSSRemover, e.TemSenha)
+	mostrar(j.hSSTitLista, e.TemSenha)
+	mostrar(j.hSSLista, e.TemSenha)
+	mostrar(j.hSSTirar, e.TemSenha)
+	pSendMessage.Call(j.hSSLista, lbResetContent, 0, 0)
+	for _, l := range e.Lojas {
+		t, _ := windows.UTF16PtrFromString(l)
+		pSendMessage.Call(j.hSSLista, lbAddString, 0, uintptr(unsafe.Pointer(t)))
+	}
+	marca := uintptr(0)
+	if e.Inicio {
+		marca = 1
+	}
+	pSendMessage.Call(j.hSSInicio, bmSetCheck, marca, 0)
+	j.texto(j.hSSMsg, e.Mensagem)
+}
+
+func (j *janelaID) aoComando(id, notif uintptr) {
+	switch id {
+	case idCopiar:
+		copiarTexto(j.idTexto)
+	case idLiberarFW:
+		if f := j.aoLiberarFW; f != nil {
+			go f()
+		}
+	case idSSCriar:
+		if j.cmd != nil {
+			go func() {
+				dialogoCriarSenha(j.hwnd, j.cmd.Criar)
+			}()
+		}
+	case idSSRemover:
+		if j.cmd != nil {
+			go func() {
+				if !confirmarRemoverSenha() {
+					return
+				}
+				if err := j.cmd.Remover(); err != nil {
+					j.texto(j.hSSMsg, "Não foi possível remover a senha: "+err.Error())
+				}
+			}()
+		}
+	case idSSTirar:
+		sel, _, _ := pSendMessage.Call(j.hSSLista, lbGetCurSel, 0, 0)
+		i := int(int32(sel))
+		if j.cmd != nil && i >= 0 && i < len(j.lojasSS) {
+			loja := j.lojasSS[i]
+			go func() {
+				if !confirmarTirarLoja(loja) {
+					return
+				}
+				if err := j.cmd.TirarLoja(loja); err != nil {
+					j.texto(j.hSSMsg, "Não foi possível tirar a loja: "+err.Error())
+				}
+			}()
+		}
+	case idSSInicio:
+		if j.cmd != nil && notif == bnClicked {
+			r, _, _ := pSendMessage.Call(j.hSSInicio, bmGetCheck, 0, 0)
+			ligar := r == 1
+			go func() {
+				if err := j.cmd.DefinirInicio(ligar); err != nil {
+					j.texto(j.hSSMsg, "Não foi possível mudar o início junto com o Windows.")
+				}
+			}()
+		}
+	}
+}
+
+// SemSupervisao liga os botoes as acoes e mostra o estado inicial.
+func (j *janelaID) SemSupervisao(cmd comandosSemSup, e estadoSemSup) {
+	j.cmd = cmd
+	j.mostrarSS(e)
+}
+
+// LiberarFirewall define o que o botao "Liberar no firewall" faz.
+func (j *janelaID) LiberarFirewall(f func()) { j.aoLiberarFW = f }
+
+// AtualizarSemSup mostra o estado novo (depois de criar a senha, remover, tirar loja etc.).
+func (j *janelaID) AtualizarSemSup(e estadoSemSup) { j.mostrarSS(e) }
+
+func abrirJanelaPrincipal(minimizado bool) telaPrincipal { return novaJanelaID(minimizado) }

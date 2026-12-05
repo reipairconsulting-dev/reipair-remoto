@@ -34,6 +34,8 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayName={#NomeApp}
+SetupIconFile=..\agente\recursos\reipair.ico
+UninstallDisplayIcon={app}\ReiPairRemoto.exe
 CloseApplications=yes
 
 [Languages]

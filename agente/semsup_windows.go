@@ -5,6 +5,7 @@ package main
 import (
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -115,11 +116,13 @@ func confirmarTirarLoja(loja string) bool {
 
 type dialogoSenha struct {
 	hwnd, hS1, hS2, hInicio, hMsg, hOK, hCancel uintptr
-	pai                                         uintptr
-	criar                                       func(senha, confirmacao string, inicio bool) error
-	ok                                          bool
-	erro                                        string
-	ocupado                                     bool
+	// pronto vira verdadeiro depois que TODOS os controles acima foram criados (a Store atomica publica os campos para quem espera em outra goroutine).
+	pronto  atomic.Bool
+	pai     uintptr
+	criar   func(senha, confirmacao string, inicio bool) error
+	ok      bool
+	erro    string
+	ocupado bool
 }
 
 var (
@@ -246,6 +249,7 @@ func dialogoCriarSenha(pai uintptr, criar func(senha, confirmacao string, inicio
 		d.hMsg = criarFilhoDe(hw, "STATIC", "", ssLeft, 0, 20, 286, 410, 40, 0, fp)
 		d.hOK = criarFilhoDe(hw, "BUTTON", "Criar senha", wsTabStop|bsDefPush, 0, 20, 330, 130, 32, idOK, fp)
 		d.hCancel = criarFilhoDe(hw, "BUTTON", "Cancelar", wsTabStop|bsPushButton, 0, 160, 330, 110, 32, idCancel, fp)
+		d.pronto.Store(true)
 		pEnableWindow.Call(pai, 0)
 		defer func() {
 			pEnableWindow.Call(pai, 1)

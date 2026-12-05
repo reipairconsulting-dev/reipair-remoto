@@ -60,7 +60,7 @@ func TestCaixaCriarSenhaEnviaOsDoisCamposEOInicioMarcado(t *testing.T) {
 	if d == nil {
 		t.Fatal("caixa nao registrada")
 	}
-	for i := 0; i < 200 && atomicLer(&d.hCancel) == 0; i++ {
+	for i := 0; i < 200 && !d.pronto.Load(); i++ {
 		time.Sleep(10 * time.Millisecond) // a caixa ainda esta criando os controles
 	}
 	pSetWindowTextTo(d.hS1, "Chave-do-Cliente-2026!")

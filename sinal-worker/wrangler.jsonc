@@ -31,7 +31,7 @@
   //                       reipairsys.reipair.com.br ja vale por padrao
   //   MODO_DEV            "1" so em laboratorio (existe apenas em env.dev, abaixo; producao NAO define esta variavel): serve a pagina de teste e aceita
   //                       localhost, 127.0.0.1 e a propria pagina do Worker como origem
-  //   DURACAO_MAX_MIN     teto da conexao de sinalizacao em minutos (padrao 120)
+  //   DURACAO_MAX_MIN     teto da conexao de sinalizacao em minutos (padrao 120) quando o ticket nao traz o claim "dmx" (2.3.65.26: dmx 0 = sem limite, 5 a 10080 = teto)
   // PRESENCA (2.3.65.25, R2): REMOTO_SERVIDOR_PUB = chaves publicas Ed25519 do servidor ("kid:chave,kid2:chave2"; publica, nao e segredo). Segredo novo:
   //   REMOTO_INTERNO_SECRET  HMAC das rotas /interno/* (igual ao da Edge reipairsys-remoto-conectar; minimo 32 caracteres; `wrangler secret put`)
   "vars": { "REMOTO_SERVIDOR_PUB": "s1:PTfgsrpfvseuGhz-tDQvc2kMNqW3D60sQZpvAY1GLYI", "ORIGENS_PERMITIDAS": "", "DURACAO_MAX_MIN": "120" },

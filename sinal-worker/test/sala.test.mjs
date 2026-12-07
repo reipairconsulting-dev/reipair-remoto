@@ -334,6 +334,28 @@ test("A9: o alarme fecha a sinalizacao no prazo guardado no anexo e reagenda o s
   assert.equal(sala.alarme(), ag.deserializeAttachment().prazo, "reagendou para o agente");
 });
 
+test("2.3.65.26: dmx 0 no ticket = sessao sem limite (sem prazo, o alarme nunca fecha); dmx na faixa vira o teto; fora da faixa usa o ambiente", async () => {
+  const sala = criarSalaFalsa(Sala, { env: { DURACAO_MAX_MIN: "10" } });
+  const tec = await entrar(sala, "tecnico", fazerTicket({ papel: "tecnico", extra: { dmx: 0 } }).ticket);
+  const ag = await entrar(sala, "agente", fazerTicket({ papel: "agente", extra: { dmx: 0 } }).ticket);
+  assert.equal(tec.deserializeAttachment().prazo, null);
+  assert.equal(ag.deserializeAttachment().prazo, null);
+  sala.agora = () => AGORA_S * 1000 + 30 * 24 * 60 * 60_000; // 30 dias depois
+  await sala.alarm();
+  assert.equal(tec.fechado, false, "sem limite: a sinalizacao continua aberta");
+  assert.equal(ag.fechado, false);
+  assert.equal(ag.enviadas.filter((m) => m.presente === false).length, 0, "o programa nunca recebe 'tecnico saiu' por prazo");
+
+  const s2 = criarSalaFalsa(Sala, { env: { DURACAO_MAX_MIN: "10" } });
+  const t2 = await entrar(s2, "tecnico", fazerTicket({ papel: "tecnico", extra: { dmx: 300 } }).ticket);
+  assert.equal(t2.deserializeAttachment().prazo, AGORA_S * 1000 + 300 * 60_000);
+  for (const ruim of [-1, 1, 4, 10081, 2.5, "0", null]) {
+    const s3 = criarSalaFalsa(Sala, { env: { DURACAO_MAX_MIN: "10" } });
+    const t3 = await entrar(s3, "tecnico", fazerTicket({ papel: "tecnico", extra: { dmx: ruim } }).ticket);
+    assert.equal(t3.deserializeAttachment().prazo, AGORA_S * 1000 + 10 * 60_000, `dmx ${JSON.stringify(ruim)} cai no teto do ambiente`);
+  }
+});
+
 test("o segredo e o ticket nunca aparecem em log nem na resposta ao cliente", async () => {
   const linhas = [];
   const original = console.log;

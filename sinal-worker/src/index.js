@@ -37,6 +37,11 @@ const MOTIVO_RECUSA = "entrada recusada"; // igual a protocolo.MotivoRecusa
 const TENTATIVAS_POR_MINUTO = 10; // por IP, por sessao
 const ORIGENS_PADRAO = ["https://reipairsys.reipair.com.br"];
 const DURACAO_MAX_MIN_PADRAO = 120; // teto da conexao de sinalizacao; o prazo exato da sessao virá da Edge Function futura
+// 2.3.65.26 (07/12/2026): teto POR SESSAO vindo do banco no claim opcional "dmx" do ticket (assinado pela Edge, entao so o banco o define).
+// dmx = 0: sessao sem limite de duracao (excecao por conta em remoto.duracao_sem_limite): a sinalizacao nao tem prazo e o alarme nao a fecha.
+// dmx inteiro de 5 a 10080: teto em minutos. Ausente ou fora disso: DURACAO_MAX_MIN (padrao 120), como antes.
+const DMX_MIN = 5;
+const DMX_MAX = 10080;
 const MARGEM_META_MS = 10 * 60_000;
 const COMPROMISSO_RE = /^[0-9a-f]{64}$/;
 
@@ -278,6 +283,14 @@ export class Sala {
     return (Number.isFinite(n) && n > 0 ? n : DURACAO_MAX_MIN_PADRAO) * 60_000;
   }
 
+  // Prazo da conexao (ms) ou null = sem prazo (dmx 0 do ticket). O claim so vale dentro da faixa; fora dela cai no teto do ambiente.
+  prazoDoTicket(payload, agora) {
+    const dmx = payload ? payload.dmx : undefined;
+    if (dmx === 0) return null;
+    if (Number.isInteger(dmx) && dmx >= DMX_MIN && dmx <= DMX_MAX) return agora + dmx * 60_000;
+    return agora + this.duracaoMs();
+  }
+
   // Carrega meta, jtis e limite do storage (sobrevivem a hibernacao). FALHA FECHADA: se nao der para ler, recusa.
   async pronto() {
     if (!this.carregando) {
@@ -370,9 +383,9 @@ export class Sala {
         return recusa();
       }
     }
-    const prazo = agora2 + this.duracaoMs();
+    const prazo = this.prazoDoTicket(v.payload, agora2); // null = sessao sem limite (alarme ignora)
     this.jtis.set(jti, exp * 1000 + TICKET_TOLERANCIA_RELOGIO_SEGUNDOS * 1000);
-    if (!this.meta || this.meta.ate <= agora2) this.meta = { lid, did, ate: prazo + MARGEM_META_MS };
+    if (!this.meta || this.meta.ate <= agora2) this.meta = { lid, did, ate: (prazo ?? agora2 + this.duracaoMs()) + MARGEM_META_MS };
     const par = new WebSocketPair();
     const [cliente, servidor] = Object.values(par);
     this.state.acceptWebSocket(servidor);

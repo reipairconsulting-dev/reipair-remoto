@@ -1,3 +1,5 @@
+> fonte: ReiPair Cortex (repo privado reipairconsulting-dev/reipair-cortex). Regras e decisões vigentes ficam lá.
+
 # Como contribuir
 
 Por enquanto este projeto NAO aceita pull requests de terceiros. O motivo: partes do codigo espelham codigo de um servico privado da ReiPair, e alteracoes externas precisariam ser reconciliadas com ele. Pull requests abertos serao fechados sem revisao. Isso pode mudar no futuro; quando mudar, este arquivo sera atualizado.

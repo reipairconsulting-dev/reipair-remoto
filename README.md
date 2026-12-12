@@ -1,3 +1,5 @@
+> fonte: ReiPair Cortex (repo privado reipairconsulting-dev/reipair-cortex). Regras e decisões vigentes ficam lá.
+
 # ReiPair Remoto
 
 Suporte remoto assistido do Grupo ReiPair, no estilo AnyDesk: o dono do computador abre o programa, passa o ID de 9 digitos ao tecnico da loja e decide, numa janela Aceitar/Recusar, se libera a tela (e, numa pergunta separada, o mouse e o teclado). Nada acontece sem a confirmacao de quem esta na frente do computador, e uma faixa de aviso fica visivel durante toda a sessao.

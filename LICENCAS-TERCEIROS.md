@@ -1,3 +1,5 @@
+> fonte: ReiPair Cortex (repo privado reipairconsulting-dev/reipair-cortex). Regras e decisões vigentes ficam lá.
+
 # Licencas de terceiros (E0)
 
 Regra do projeto: dependencias so permissivas (MIT, BSD, Apache, Zlib e ISC, equivalente permissiva); o codigo proprio e AGPL-3.0. GPL, AGPL e LGPL nao entram como dependencia.

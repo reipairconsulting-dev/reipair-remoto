@@ -309,8 +309,9 @@ test("saida do ocupante avisa o par e libera o papel (com ticket novo); erro rep
   assert.deepEqual(ag.enviadas.at(-1), par(false));
   const tec2 = await entrar(sala, "tecnico", tk({ papel: "tecnico" }));
   assert.deepEqual(tec2.enviadas[0], par(true));
-  await sala.webSocketError(tec2);
-  await sala.webSocketError(tec2);
+  // (ajustado: webSocketError do tecnico dentro e queda anormal e nao avisa mais o agente; aqui a repeticao usa fechamento limpo)
+  await sala.webSocketClose(tec2, 1000, "");
+  await sala.webSocketClose(tec2, 1000, "");
   assert.equal(ag.enviadas.filter((m) => m.presente === false).length, 3); // primeiro par do agente + saida de tec + saida de tec2
 });
 
@@ -370,4 +371,26 @@ test("o segredo e o ticket nunca aparecem em log nem na resposta ao cliente", as
     for (const l of linhas) assert.ok(!l.includes(SEGREDO) && !l.includes(t) && !l.includes("203.0.113"), l);
   } finally { console.log = original; }
   void SID;
+});
+
+test("queda anormal do tecnico dentro (1006 ou erro) NAO avisa o agente; fechamento limpo (1000) avisa; queda do agente avisa o tecnico", async () => {
+  for (const modo of ["1006", "erro"]) {
+    const sala = criarSalaFalsa(Sala);
+    const tec = await entrar(sala, "tecnico", tk({ papel: "tecnico" }));
+    const ag = await entrar(sala, "agente", tk({ papel: "agente" }));
+    const antes = ag.enviadas.length;
+    if (modo === "1006") await sala.webSocketClose(tec, 1006, ""); else await sala.webSocketError(tec);
+    assert.equal(ag.enviadas.length, antes, `${modo}: o agente nao recebe aviso`);
+    assert.equal(tec.deserializeAttachment().estado, "fechando", `${modo}: estado de fechamento gravado`);
+  }
+  const s2 = criarSalaFalsa(Sala);
+  const t2 = await entrar(s2, "tecnico", tk({ papel: "tecnico" }));
+  const a2 = await entrar(s2, "agente", tk({ papel: "agente" }));
+  await s2.webSocketClose(t2, 1000, "");
+  assert.deepEqual(a2.enviadas.at(-1), par(false), "1000: o agente recebe 'tecnico saiu'");
+  const s3 = criarSalaFalsa(Sala);
+  const t3 = await entrar(s3, "tecnico", tk({ papel: "tecnico" }));
+  const a3 = await entrar(s3, "agente", tk({ papel: "agente" }));
+  await s3.webSocketClose(a3, 1006, "");
+  assert.deepEqual(t3.enviadas.at(-1), par(false), "agente que cai (mesmo 1006) continua avisando o tecnico");
 });

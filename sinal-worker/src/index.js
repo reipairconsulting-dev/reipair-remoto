@@ -267,6 +267,10 @@ export class Presenca {
   async webSocketError(ws) { this.gravar(ws, { estado: "fechando" }); }
 }
 
+// Par pedido/resposta do keepalive da sinalizacao (a pagina do tecnico manda PING_PEDIDO a cada 25 s).
+export const PING_PEDIDO = "ping";
+export const PING_RESPOSTA = "pong";
+
 export class Sala {
   constructor(state, env) {
     this.state = state;
@@ -276,6 +280,12 @@ export class Sala {
     this.meta = null; // {lid, did, ate}: fixado pelo primeiro ticket aceito, com expiracao (A10)
     this.jtis = new Map(); // jti -> ate (ms): uso unico garantido pelo proprio objeto da sessao (A4)
     this.carregando = null;
+    // Keepalive da pagina do tecnico: o texto "ping" e respondido pelo runtime com "pong" SEM acordar o objeto (nem custo de execucao).
+    try {
+      if (state && typeof state.setWebSocketAutoResponse === "function" && typeof WebSocketRequestResponsePair === "function") {
+        state.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING_PEDIDO, PING_RESPOSTA));
+      }
+    } catch (_) { /* sem auto-resposta: o ping cai em webSocketMessage e e descartado */ }
   }
 
   duracaoMs() {
@@ -448,10 +458,13 @@ export class Sala {
 
   // A6: grava "fechando" em QUALQUER estado; so avisa o par se quem saiu estava dentro (R1).
   // A3: quando o par sai, a impressao fixada do que ficou e zerada.
-  saiu(ws) {
+  // Queda ANORMAL (1006 ou erro) do tecnico ja dentro: a sinalizacao so negocia a sessao; video e entrada seguem pelo WebRTC. NAO avisa o agente
+  // (ele encerraria uma sessao saudavel). Fechamento limpo (1000 etc.) e o alarme de prazo continuam avisando; a queda do agente avisa o tecnico.
+  saiu(ws, anormal = false) {
     const a = this.anexo(ws);
     this.gravar(ws, { estado: "fechando" });
     if (a.estado !== "dentro") return;
+    if (anormal && a.papel === "tecnico") return;
     const outro = this.ocupante(outroPapel(a.papel), ws);
     if (outro) {
       this.gravar(outro, { imp: null });
@@ -460,12 +473,12 @@ export class Sala {
   }
 
   async webSocketClose(ws, codigo, motivo) {
-    this.saiu(ws);
+    this.saiu(ws, codigo === 1006);
     try { ws.close(codigo === 1005 || codigo === 1006 ? 1000 : codigo, motivo); } catch (_) { /* ja fechado */ }
   }
 
   async webSocketError(ws) {
-    this.saiu(ws);
+    this.saiu(ws, true);
   }
 
   // A9: agenda o alarme para o menor prazo entre as conexoes abertas.

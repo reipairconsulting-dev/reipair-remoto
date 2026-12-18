@@ -1,6 +1,10 @@
 name: release
 
-# Compila SO o ReiPairRemoto.exe de PRODUCAO (sem tags de laboratorio) e sobe como artefato com o SHA256SUMS.
+# Compila o ReiPairRemoto.exe e o reipair-servico.exe de PRODUCAO (sem tags de laboratorio), gera o instalador com o Inno Setup 6
+# (instalador/reipair-remoto.iss) e sobe tudo como UM artefato, com o SHA256SUMS (os dois .exe e o instalador).
+# Inno Setup: o passo "Garante o Inno Setup 6" primeiro procura o ISCC.exe ja presente na imagem windows-latest
+# (C:\Program Files (x86)\Inno Setup 6\ISCC.exe, versao >= 6.3 por causa de ArchitecturesAllowed=x64compatible);
+# so instala via Chocolatey (choco install innosetup) se nao achar ou se a versao for antiga. O log do passo diz qual caminho foi usado.
 # Disparo: tag v* ou manual. Nada e publicado sozinho: o artefato fica no GitHub Actions para a aprovacao manual do release.
 #
 # ASSINATURA DE CODIGO (SignPath Foundation): o passo esta COMENTADO ate a SignPath aprovar o projeto. Para ativar:
@@ -61,15 +65,53 @@ jobs:
         run: go run ./scripts/fitness todas
       - name: Compila o ReiPairRemoto.exe de producao (sem tags de build, janela sem console)
         run: go build -trimpath -buildvcs=false -ldflags "-s -w -H=windowsgui -extldflags=-static" -o dist/ReiPairRemoto.exe ./agente
-      - name: Grava o SHA256SUMS
-        run: go run ./scripts/release dist
+      - name: Compila o reipair-servico.exe (servico do ajudante da tela segura, sem cgo; mesmas flags do ci.yml)
+        run: go build -trimpath -buildvcs=false -ldflags "-s -w" -o dist/reipair-servico.exe ./cmd/reipair-servico
+      - name: Textos de licenca das bibliotecas nativas vao junto no dist (o instalador os empacota)
+        shell: pwsh
+        run: Copy-Item -Recurse -Force licencas dist/licencas
+      - name: Garante o Inno Setup 6 (usa o da imagem se existir; senao instala via Chocolatey)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          $usar = $false
+          if (Test-Path $iscc) {
+            $v = (Get-Item $iscc).VersionInfo.ProductVersion
+            Write-Host "ISCC.exe ja presente na imagem: $v"
+            try { $usar = ([version]($v -replace '[^\d.].*$','')) -ge [version]'6.3' } catch { $usar = $false }
+          } else {
+            Write-Host "ISCC.exe NAO esta na imagem."
+          }
+          if (-not $usar) {
+            Write-Host "Instalando o Inno Setup via Chocolatey..."
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup falhou ($LASTEXITCODE)" }
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe nao encontrado em $iscc" }
+          Write-Host ("ISCC em uso: " + (Get-Item $iscc).VersionInfo.ProductVersion)
+      - name: Compila o instalador (saida em instalador/saida/ReiPairRemoto-Instalador.exe)
+        shell: pwsh
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /Qp instalador\reipair-remoto.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC falhou ($LASTEXITCODE)" }
+          if (-not (Test-Path instalador/saida/ReiPairRemoto-Instalador.exe)) { throw "instalador nao foi gerado" }
+      - name: Grava o SHA256SUMS (ReiPairRemoto.exe, reipair-servico.exe e o instalador)
+        shell: pwsh
+        run: |
+          go run ./scripts/release dist
+          if ($LASTEXITCODE -ne 0) { throw "scripts/release falhou" }
+          $h = (Get-FileHash -Algorithm SHA256 instalador/saida/ReiPairRemoto-Instalador.exe).Hash.ToLower()
+          [System.IO.File]::AppendAllText("$PWD/dist/SHA256SUMS.txt", "$h  ReiPairRemoto-Instalador.exe`n")
+          Get-Content dist/SHA256SUMS.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         id: artefato
         with:
-          name: ReiPairRemoto-sem-assinatura
+          name: ReiPairRemoto-0.6.0-sem-assinatura
           path: |
             dist/ReiPairRemoto.exe
+            dist/reipair-servico.exe
             dist/SHA256SUMS.txt
+            instalador/saida/ReiPairRemoto-Instalador.exe
           if-no-files-found: error
 
   # --- ASSINATURA (SignPath Foundation), COMENTADA ate a aprovacao do projeto ---

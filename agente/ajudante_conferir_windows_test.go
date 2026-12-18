@@ -42,7 +42,7 @@ func TestConferirServidorAjudante(t *testing.T) {
 			q.exeDoProcesso = negado
 			q.sidDoProcesso = func(uint32) (string, bool) { return "", false }
 		}, ""},
-		{"acesso negado ao exe e exigirSystem=false", false, func(q *consultasServidorAjudante) { q.exeDoProcesso = negado }, "Acesso negado"},
+		{"acesso negado ao exe e exigirSystem=false", false, func(q *consultasServidorAjudante) { q.exeDoProcesso = negado }, "caminho do servidor"}, // o texto do erro do Windows depende do idioma (CI em ingles); o errors.Is abaixo confere o codigo
 		{"acesso negado ao exe mas dono do pipe nao e SYSTEM", true, func(q *consultasServidorAjudante) {
 			q.exeDoProcesso = negado
 			q.donoDoPipe = func(windows.Handle) (string, error) { return "S-1-5-21-1-2-3-1001", nil }

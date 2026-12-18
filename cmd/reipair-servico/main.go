@@ -9,17 +9,28 @@
 //	reipair-servico status                    mostra o estado local (sem segredos)
 //	reipair-servico remover-acesso            revoga neste computador: apaga chave e senha e para o servico
 //
+// Desde a 0.6.0 tambem controla o AJUDANTE DA TELA SEGURA (servico "ReiPairRemotoAjudante", ver ajudante.go):
+//
+//	reipair-servico instalar-ajudante | desinstalar-ajudante | iniciar-ajudante | parar-ajudante | executar-ajudante (o SCM chama)
+//	reipair-servico vincular-ajudante         (ELEVADO) liga o usuario atual ao id de computador dele em ajudante.json; sem isso o ajudante recusa tudo
+//
 // NADA aqui roda sozinho: instalar e iniciar o servico sao passos do instalador
 // e do roteiro de teste manual (LEIAME-acesso-permanente.txt).
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 )
 
 func main() {
 	if err := executarComando(os.Args[1:]); err != nil {
+		var c interface{ CodigoSaida() int }
+		if errors.As(err, &c) {
+			fmt.Fprintln(os.Stderr, err) // aviso com codigo proprio (ex.: ja vinculado), nao "erro:"
+			os.Exit(c.CodigoSaida())
+		}
 		fmt.Fprintln(os.Stderr, "erro:", err)
 		os.Exit(1)
 	}

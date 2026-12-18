@@ -9,6 +9,7 @@ import (
 
 	"github.com/pion/webrtc/v4/pkg/media"
 
+	"github.com/reipair/reipair-remoto/agente/ajudante"
 	"github.com/reipair/reipair-remoto/agente/imagem"
 	"github.com/reipair/reipair-remoto/agente/taxa"
 	"github.com/reipair/reipair-remoto/agente/vp8"
@@ -51,11 +52,30 @@ func (s *Sessao) cicloCaptura() error {
 		return fmt.Errorf("encoder: %w", err)
 	}
 	defer enc.Fechar()
-	cap, err := novaCaptura(cfg.captura, bounds, cfg.monitor)
-	if err != nil {
-		return fmt.Errorf("captura: %w", err)
+	// Tela segura (0.6.0): a fonte vem da maquina de estados. Area comum = captura local; tela segura com ajudante = captura pelo ajudante do servico;
+	// tela segura sem ajudante = nada a capturar (o tecnico e avisado em vez de ver um video travado).
+	seg := s.amb.seguidor
+	fonte := ajudante.FonteLocal
+	if seg != nil {
+		fonte = seg.Passo().Fonte
+	}
+	var cap Capturador
+	switch fonte {
+	case ajudante.FonteAjudante:
+		cap = seg.CapturadorAjudante(bounds)
+	case ajudante.FonteNenhuma:
+		cap = capturaParada{}
+	default:
+		cap, err = novaCaptura(cfg.captura, bounds, cfg.monitor)
+		if err != nil {
+			if seg != nil {
+				seg.RegistrarFalhaLocal()
+			}
+			return fmt.Errorf("captura: %w", err)
+		}
 	}
 	defer cap.Fechar()
+	ultimaObservacao := time.Now()
 	quadro := imagem.NovoI420(dw, dh)
 	log.Printf("captura %dx%d -> codificacao %dx%d VP8 | cpu-used=%d threads=%d adaptativo=%v cursor=%v", sw, sh, dw, dh, cfg.cpuUsed, cfg.threads, cfg.adaptativo, cfg.cursor)
 
@@ -110,6 +130,13 @@ func (s *Sessao) cicloCaptura() error {
 			case <-time.After(d):
 			}
 		}
+		// A area de trabalho de entrada mudou (UAC, Seguranca do Windows, Ctrl+Alt+Del, bloqueio)? Recomeca NA HORA com a fonte certa.
+		if seg != nil && time.Since(ultimaObservacao) >= intervaloObservacao {
+			ultimaObservacao = time.Now()
+			if d := seg.Passo(); d.Recriar {
+				return errTrocouDesktop
+			}
+		}
 		// O monitor mudou de tamanho ou posicao? (vale para DXGI e GDI)
 		if time.Since(ultimaChecagem) >= checagemLimites {
 			ultimaChecagem = time.Now()
@@ -135,6 +162,9 @@ func (s *Sessao) cicloCaptura() error {
 				return err
 			}
 			log.Printf("captura: %v", err)
+			if seg != nil && fonte == ajudante.FonteLocal {
+				seg.RegistrarFalhaLocal()
+			}
 			if falhas++; falhas >= falhasParaRecriar {
 				return fmt.Errorf("%w: %d falhas seguidas, ultima: %v", errRecriarCaptura, falhas, err)
 			}
@@ -146,6 +176,9 @@ func (s *Sessao) cicloCaptura() error {
 			continue
 		}
 		falhas = 0
+		if seg != nil && fonte == ajudante.FonteLocal {
+			seg.RegistrarSucessoLocal()
+		}
 		b := time.Now()
 		nCap++
 		tCap += b.Sub(a)

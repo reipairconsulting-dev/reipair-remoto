@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/reipair/reipair-remoto/agente/entrada"
@@ -20,7 +22,7 @@ import (
 // servidor e, quando chega um pedido ASSINADO pelo servidor, pergunta Aceitar/Recusar com a loja e o tecnico conferidos. Aceitou: entra na sessao ja
 // existente (WebRTC, codigo de verificacao, liberado, video) com as travas de sempre (faixa de aviso, controle numa segunda pergunta).
 
-const versaoPrograma = "0.5.2"
+const versaoPrograma = "0.6.0"
 
 // telaPrincipal e a janela do programa (Win32 no Windows; console nos testes e fora dele).
 type telaPrincipal interface {
@@ -102,6 +104,11 @@ func executarSessao(ctx context.Context, cfg config, amb ambiente) {
 }
 
 func rodarComputador(c config) {
+	if !instanciaUnica() {
+		log.Print("outra copia do ReiPair Remoto ja esta aberta nesta sessao: esta saira")
+		avisarJaAberto()
+		return
+	}
 	tela := abrirJanelaPrincipal(c.minimizado)
 	defer tela.Fechar()
 	ctx, cancelar := context.WithCancel(context.Background())
@@ -169,6 +176,8 @@ func rodarComputador(c config) {
 		tela.Aceitos(linhasAceitos(registrarAceito(pasta, p.Loja, p.Tecnico, time.Now())))
 		tela.AtualizarSemSup(painel.estado("")) // o aceite pode ter autorizado a loja
 	}
+	var pedidoAtual atomic.Pointer[servidor.Pedido]
+	at.AntesDeIniciar = func(p servidor.Pedido) { pp := p; pedidoAtual.Store(&pp) }
 	at.IniciarSemSup = func(sessao, ticket string, controle bool, loja string) {
 		cfg := base
 		cfg.entrada = controle
@@ -193,12 +202,11 @@ func rodarComputador(c config) {
 		amb.aviso = novoAviso()
 		amb.injetor, amb.confirmar = nil, nil
 		amb.faixaSem = faixaSemSupervisao
-		if controle {
-			amb.injetor = entrada.NovoSendInput() // sem segunda pergunta: a senha certa libera video e controle (2.3.65.25.8 item 7)
-		}
+		fimAjudante := prepararTelaSegura(&amb, controle, entrada.NovoSendInput(), pedidoAtual.Load())
 		amb.aviso.Atualizar(false, false)
 		tela.Estado("Sessão sem supervisão em andamento. Uma faixa de aviso fica no topo da tela.")
 		executarSessao(ctx, cfg, amb)
+		fimAjudante()
 		tela.Estado("Pronto: o técnico pode pedir acesso com o ID acima.")
 	}
 	at.Iniciar = func(sessao, ticket string, controle bool) {
@@ -209,13 +217,14 @@ func rodarComputador(c config) {
 		amb := amb0
 		amb.aviso = novoAviso() // um aviso novo por sessao (a faixa fecha no fim)
 		amb.injetor, amb.confirmar = nil, nil
+		fimAjudante := prepararTelaSegura(&amb, controle, entrada.NovoSendInput(), pedidoAtual.Load())
 		if controle {
-			amb.injetor = entrada.NovoSendInput()
 			amb.confirmar = confirmarControleLocal // o controle continua sendo uma segunda pergunta (S3)
 		}
 		amb.aviso.Atualizar(false, false)
 		tela.Estado("Sessão em andamento. Uma faixa de aviso fica no topo da tela.")
 		executarSessao(ctx, cfg, amb)
+		fimAjudante()
 		tela.Estado("Pronto: o técnico pode pedir acesso com o ID acima.")
 	}
 
@@ -325,4 +334,42 @@ func (p *painelSemSup) DefinirInicio(ligar bool) error {
 		return err
 	}
 	return nil
+}
+
+// prepararTelaSegura liga o acompanhamento da area de trabalho segura (UAC, "Seguranca do Windows", Ctrl+Alt+Del, bloqueio) a esta sessao: cria o seguidor,
+// poe o injetor que roteia a entrada e, QUANDO O VIDEO FOR LIBERADO (o dono confirmou o codigo, ou a senha do acesso sem supervisao foi aceita), conecta ao
+// ajudante do servico (se estiver instalado) apresentando o PEDIDO ja conferido. Antes disso o pedido assinado nao sai do programa. Sem ajudante (copia portatil,
+// servico parado, falha) a sessao segue normal e o tecnico e AVISADO quando a tela segura abrir. Devolve a funcao que encerra tudo no fim da sessao.
+func prepararTelaSegura(amb *ambiente, controle bool, local entrada.Injetor, ped *servidor.Pedido) func() {
+	return prepararTelaSeguraCom(amb, controle, local, ped, abrirCanalAjudante)
+}
+
+func prepararTelaSeguraCom(amb *ambiente, controle bool, local entrada.Injetor, ped *servidor.Pedido, abrir func() (io.ReadWriteCloser, error)) func() {
+	seg := novoSeguidor(observarDesktopEntrada, nil)
+	amb.seguidor = seg
+	if controle {
+		amb.injetor = novoInjetorRoteado(local, seg)
+	}
+	if ped != nil {
+		var uma sync.Once
+		pedido := *ped
+		amb.aoLiberar = func() {
+			uma.Do(func() {
+				go func() {
+					c, err := conectarAjudante(abrir, pedido)
+					if err != nil {
+						log.Printf("ajudante da tela segura indisponivel (%v): o tecnico sera avisado quando a tela segura abrir", err)
+						return
+					}
+					// A5: se a sessao terminou enquanto a conexao era feita, DefinirAjudante fecha a conexao na hora (nada fica orfao).
+					if !seg.DefinirAjudante(c) {
+						log.Print("ajudante da tela segura: a sessao ja terminou; conexao fechada")
+						return
+					}
+					log.Print("ajudante da tela segura conectado")
+				}()
+			})
+		}
+	}
+	return seg.Encerrar
 }

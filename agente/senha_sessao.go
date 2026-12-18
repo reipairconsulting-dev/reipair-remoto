@@ -203,6 +203,7 @@ func (s *Sessao) liberarSemSupervisao(enviar func(string)) {
 	}
 	s.enviarMsg(enviar, protocolo.Mensagem{T: protocolo.SenhaOk})
 	s.retido.Store(false)
+	s.aoLiberarVideo()
 	s.forcarChave.Store(true)
 	s.enviarMsg(enviar, protocolo.Mensagem{T: protocolo.Liberado})
 	log.Print("sem supervisao: senha conferida, video liberado")

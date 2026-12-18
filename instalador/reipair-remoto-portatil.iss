@@ -13,7 +13,7 @@
 ; Sem assinatura de codigo: o Windows mostra o aviso do SmartScreen.
 
 #define NomeApp "ReiPair Remoto"
-#define Versao "0.5.2"
+#define Versao "0.6.0"
 #define Regra "ReiPair Remoto"
 
 [Setup]

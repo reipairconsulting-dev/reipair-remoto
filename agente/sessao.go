@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"log"
 	"sync"
@@ -33,6 +34,7 @@ type Sessao struct {
 	ctx      context.Context
 	cancelar context.CancelFunc
 
+	dcTela      atomic.Pointer[webrtc.DataChannel]  // canal "entrada" aberto: leva o aviso "tela_segura" ao tecnico
 	desp        atomic.Pointer[entrada.Despachante] // nil ate o dono autorizar
 	fechada     atomic.Bool
 	pausada     atomic.Bool // Disconnected: so pausa a captura, nao cancela (R2)
@@ -161,6 +163,11 @@ func NovaSessao(cfg config, amb ambiente, enviarWS func(any)) (*Sessao, error) {
 			return
 		}
 		log.Printf("DataChannel %q aberto", dc.Label())
+		s.dcTela.Store(dc)
+		if seg := s.amb.seguidor; seg != nil {
+			seg.DefinirAviso(s.enviarTelaSegura)
+			defer seg.Reenviar() // um tecnico que entrou agora ainda nao conhece o estado atual
+		}
 		if s.cfg.semSup != nil && s.cfg.verif != nil {
 			s.semSupAoAbrirCanal(dc) // sem supervisao: revela o nonce e pede a SENHA ao tecnico (nao ha dono para confirmar o codigo)
 		} else if s.cfg.verif != nil {
@@ -202,10 +209,18 @@ func (s *Sessao) iniciar() {
 		s.vigiarConfirmacao()
 		return
 	}
+	s.aoLiberarVideo() // sem verificacao nada fica retido
 	if s.amb.injetor != nil && s.pedirOk != nil {
 		go s.pedirEntrada()
 	} else {
 		log.Print("entrada desligada (sem -entrada): o tecnico so ve a tela")
+	}
+}
+
+// aoLiberarVideo avisa o ambiente que video e entrada deixaram de ser retidos (chamado logo depois de retido virar false).
+func (s *Sessao) aoLiberarVideo() {
+	if f := s.amb.aoLiberar; f != nil && !s.fechada.Load() {
+		f()
 	}
 }
 
@@ -237,6 +252,9 @@ func (s *Sessao) ligarEntrada() {
 		d.Encerrar()
 		return
 	}
+	if seg := s.amb.seguidor; seg != nil {
+		seg.LiberarEntrada() // so agora a entrada pode ir ao ajudante da tela segura
+	}
 	s.avisoMu.Lock()
 	if !s.fechada.Load() {
 		s.amb.aviso.Atualizar(true, true)
@@ -261,6 +279,13 @@ func (s *Sessao) tratarMensagem(dados []byte, responder func(string)) {
 	d := s.desp.Load()
 	if d == nil {
 		s.logEntrada.Printf("entrada ignorada: o dono do computador nao liberou o controle")
+		return
+	}
+	if m.T == protocolo.CtrlAltDel {
+		// Mesma regra da entrada: so com o controle liberado. Quem executa e o ajudante do servico (SendSAS); sem ele, nada acontece (registrado).
+		if seg := s.amb.seguidor; seg == nil || !seg.conexao.Load().CtrlAltDel() {
+			s.logEntrada.Printf("Ctrl+Alt+Del pedido, mas o ajudante do servico nao esta disponivel")
+		}
 		return
 	}
 	d.Tratar(m)
@@ -322,6 +347,16 @@ func (s *Sessao) supervisionar() {
 		err := s.ciclo()
 		if s.ctx.Err() != nil || err == nil {
 			return
+		}
+		if errors.Is(err, errTrocouDesktop) {
+			// Troca de area de trabalho nao e falha: recomeca ja, sem a espera crescente.
+			bo.zerar()
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-time.After(30 * time.Millisecond):
+			}
+			continue
 		}
 		if time.Since(inicio) > 15*time.Second {
 			bo.zerar()
@@ -397,6 +432,10 @@ func (s *Sessao) Fechar() {
 	}
 	s.cancelar()
 	s.fecharPC()
+	if seg := s.amb.seguidor; seg != nil { // o ajudante nunca sobrevive a sessao: conexao fechada, nada continua capturando
+		seg.DefinirAviso(nil)
+		seg.Encerrar()
+	}
 	if d := s.desp.Load(); d != nil {
 		d.Encerrar()
 	}
@@ -412,5 +451,18 @@ func (s *Sessao) Fechar() {
 	if f := s.fechaFaixa; f != nil {
 		s.fechaFaixa = nil
 		f()
+	}
+}
+
+// enviarTelaSegura avisa o tecnico do estado da area de trabalho (protocolo.TelaSegura). So depois de o dono liberar a sessao e com o canal aberto;
+// o aviso nao tem segredo nem pixel.
+func (s *Sessao) enviarTelaSegura(est string) {
+	dc := s.dcTela.Load()
+	if dc == nil || s.retido.Load() || s.fechada.Load() || !protocolo.EstadoTelaSeguraValido(est) {
+		return
+	}
+	b, err := json.Marshal(protocolo.Mensagem{V: protocolo.Versao, T: protocolo.TelaSegura, Est: est})
+	if err == nil {
+		_ = dc.SendText(string(b))
 	}
 }

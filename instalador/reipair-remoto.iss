@@ -1,39 +1,36 @@
-; Instalador do acesso permanente do ReiPair Remoto (E5, 2.3.65.23).
-; Ferramenta: Inno Setup 6 (licenca propria permissiva, uso comercial permitido; a
-; licenca pede manter os avisos de copyright/enderecos que o instalador gerado
-; ja traz, ver LICENCAS-TERCEIROS.md). Este arquivo e so ASCII de proposito.
+; Instalador COMPLETO do ReiPair Remoto 0.6.0 (programa com janela + servico do AJUDANTE DA TELA SEGURA). Arquivo so ASCII de proposito.
+; Ferramenta: Inno Setup 6 (licenca permissiva; ver LICENCAS-TERCEIROS.md). NAO instalado neste computador: compilar so depois de instalar o ISCC.
 ;
-; Compilar (depois de instalar o Inno Setup 6 e gerar o dist/):
+; Compilar (depois de gerar dist\ReiPairRemoto.exe e dist\reipair-servico.exe):
 ;   iscc instalador\reipair-remoto.iss
 ;   (saida: instalador\saida\ReiPairRemoto-Instalador.exe)
 ;
-; Dados do convite: o dono COLA, numa pagina do assistente, o texto "<id do dispositivo>:<token>"
-; enviado ao contato cadastrado. NAO ha /dispositivo nem /token na linha de comando (argumento e
-; visivel a outros processos). O token chega ao "configurar" por um arquivo temporario (so o caminho vai na linha de comando;
-; lido e apagado pelo configurar na hora; -token-arquivo), nunca por argv. Os enderecos da API, da presenca e da sinalizacao estao FIXOS dentro do
-; reipair-servico.exe (B1); o nome da loja vem da resposta do servidor,
-; depois de ele validar o token, e sao mostrados no console do passo "configurar".
-; NAO existe instalacao silenciosa: /SILENT e /VERYSILENT sao recusados e a senha
-; SO e digitada no console do passo "configurar" (nunca em parametro).
-; A pasta de instalacao e FIXA em Arquivos de Programas (B4): /DIR e recusado.
+; Por que existe: UAC, "Seguranca do Windows" (Windows Hello / senha salva), Ctrl+Alt+Del e bloqueio aparecem na area de trabalho SEGURA, que o programa
+; comum nao ve nem controla (a tela do tecnico trava). Este instalador registra o servico "ReiPairRemotoAjudante" (LocalSystem, automatico), que mantem
+; na sessao do console o processo "ReiPairRemoto.exe -ajudante-seguro" (SYSTEM). O servico NAO abre porta nem fala com a rede e nao autoriza nada:
+; o ajudante so atende o programa instalado, na mesma sessao, depois de reconferir o pedido assinado pelo servidor.
 ;
-; O instalador SEM assinatura de codigo (decisao 9 da 2.3.65.2): o Windows mostra o
-; aviso do SmartScreen; ver LEIAME-acesso-permanente.txt.
+; CONVIVE COM / SUBSTITUI A VERSAO PORTATIL (mesmo AppId e mesma pasta de reipair-remoto-portatil.iss): instalar por cima atualiza no lugar. Antes de copiar,
+; o programa em execucao e encerrado (-sair e, se preciso, a forca, so o processo desta pasta). O programa tambem tem trava de instancia unica por sessao
+; do Windows: uma copia portatil aberta em OUTRA pasta ao mesmo tempo da instalada nao responde (ela mostra um aviso e fecha), entao nunca ha dois agentes
+; respondendo ao mesmo ID. Este instalador NAO tem modo silencioso e NAO mexe em politica do Windows (SoftwareSASGeneration, UAC, etc.).
+; O fluxo antigo de convite do "acesso permanente" (E5, reipair-servico configurar) NAO faz parte desta versao: nunca foi ligado ao programa.
+; Sem assinatura de codigo: o Windows mostra o aviso do SmartScreen.
 
 #define NomeApp "ReiPair Remoto"
-#define Versao "0.5.1"
+#define Versao "0.6.0"
+#define Regra "ReiPair Remoto"
 
 [Setup]
-AppId={{B3A1F5D2-6C57-4C7E-9E0B-1A2C3D4E5F60}
+AppId={{7E2D9B64-3A15-4F8C-A1D0-5C6B8E9F2A47}
 AppName={#NomeApp}
 AppVersion={#Versao}
 AppPublisher=Grupo ReiPair
 DefaultDirName={autopf}\ReiPair Remoto
-; B4: o dono nao escolhe a pasta, e uma instalacao anterior em outro lugar nao e reaproveitada.
 DisableDirPage=yes
-UsePreviousAppDir=no
 DefaultGroupName=ReiPair Remoto
 DisableProgramGroupPage=yes
+UsePreviousAppDir=no
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -42,121 +39,81 @@ OutputBaseFilename=ReiPairRemoto-Instalador
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-UninstallDisplayName={#NomeApp} (acesso permanente)
+WizardImageFile=imagens\lateral-164.bmp,imagens\lateral-205.bmp,imagens\lateral-246.bmp,imagens\lateral-328.bmp
+WizardSmallImageFile=imagens\topo-55.bmp,imagens\topo-69.bmp,imagens\topo-83.bmp,imagens\topo-110.bmp
+WizardImageStretch=no
+WizardImageBackColor=$38150B
+UninstallDisplayName={#NomeApp} (com ajudante da tela segura)
+SetupIconFile=..\agente\recursos\reipair.ico
+UninstallDisplayIcon={app}\ReiPairRemoto.exe
 CloseApplications=yes
 
 [Languages]
 Name: "br"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 
+[Tasks]
+; Mesma entrada que a caixa "Iniciar o ReiPair Remoto junto com o Windows" do programa (HKCU Run, valor ReiPairRemoto, abre minimizado).
+Name: "iniciar"; Description: "Iniciar o ReiPair Remoto junto com o Windows"; GroupDescription: "Opcoes:"; Flags: checkedonce
+
 [Files]
-; O servico procura "agente.exe" dentro da pasta de instalacao (cmd/reipair-servico/comandos.go); por isso o ReiPairRemoto.exe
-; e gravado la com esse nome interno (DestName). Para o usuario o programa se chama ReiPairRemoto.exe.
-Source: "..\dist\ReiPairRemoto.exe"; DestDir: "{app}"; DestName: "agente.exe"; Flags: ignoreversion
+Source: "..\dist\ReiPairRemoto.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\reipair-servico.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\licencas\*"; DestDir: "{app}\licencas"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\LICENCAS-TERCEIROS.md"; DestDir: "{app}"; Flags: ignoreversion
 
+[Icons]
+Name: "{autoprograms}\ReiPair Remoto"; Filename: "{app}\ReiPairRemoto.exe"
+
 [Run]
-; So depois de o passo "configurar" ter dado certo OU de ja existir um acesso valido (atualizacao, B8).
-; "instalar-servico" confere dono e ACL da pasta e dos executaveis (B4) e e idempotente.
-Filename: "{app}\reipair-servico.exe"; Parameters: "instalar-servico"; Flags: runhidden waituntilterminated; Check: AcessoValido; StatusMsg: "Registrando o servico..."
-Filename: "{app}\reipair-servico.exe"; Parameters: "iniciar"; Flags: runhidden waituntilterminated; Check: AcessoValido; StatusMsg: "Iniciando o servico..."
+; Como o usuario que abriu o instalador (nao como administrador): e o HKCU dele que recebe a entrada.
+Filename: "{app}\ReiPairRemoto.exe"; Parameters: "--ligar-inicio"; Tasks: iniciar; Flags: runasoriginaluser runhidden waituntilterminated
+Filename: "{app}\ReiPairRemoto.exe"; Description: "Abrir o ReiPair Remoto"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
-; Desinstalar REVOGA neste computador: avisa o servidor, desregistra o servico e apaga chave e
-; senha (trava 5 da 2.3.65.9; B12).
-Filename: "{app}\reipair-servico.exe"; Parameters: "remover-acesso -sim"; Flags: runhidden waituntilterminated; RunOnceId: "RemoverAcesso"
-Filename: "{app}\reipair-servico.exe"; Parameters: "desinstalar-servico"; Flags: runhidden waituntilterminated; RunOnceId: "DesinstalarServico"
+; Para e remove o servico do ajudante ANTES de apagar os arquivos (o desinstalador tambem encerra o programa; ver InitializeUninstall).
+Filename: "{app}\reipair-servico.exe"; Parameters: "parar-ajudante"; Flags: runhidden waituntilterminated; RunOnceId: "PararAjudante"
+Filename: "{app}\reipair-servico.exe"; Parameters: "desinstalar-ajudante"; Flags: runhidden waituntilterminated; RunOnceId: "DesinstalarAjudante"
+
+[UninstallDelete]
+; O vinculo usuario -> computador do ajudante so existe por causa deste programa (pasta de dados de maquina; a pasta e os logs ficam).
+Type: files; Name: "{commonappdata}\ReiPair Remoto\ajudante.json"
 
 [Code]
 var
-  PgAviso: TOutputMsgMemoWizardPage;
-  PgOpcoes: TInputOptionWizardPage;
-  PgConvite: TInputQueryWizardPage;
-  ConviteDisp: String;          { id do dispositivo (uuid), validado }
-  ConviteTok: String;           { token do convite, validado; limpo depois do uso }
-  AcessoJaExistia: Boolean;     { havia acesso permanente valido antes desta execucao (atualizacao) }
-  ConfigurouAgora: Boolean;     { este instalador criou o acesso agora }
-  ConfigFalhou: Boolean;
-  ResultadoStatus: Integer;
+  { Verdadeiro quando ja existia uma instalacao (reipair-servico.exe na pasta) ANTES de copiar os arquivos: atualizacao nunca revincula (R1). }
+  EhAtualizacao: Boolean;
 
-function AcessoValido: Boolean;
+function Netsh(const Params: String): Boolean;
+var
+  Codigo: Integer;
 begin
-  Result := AcessoJaExistia or ConfigurouAgora;
+  Result := Exec(ExpandConstant('{sys}\netsh.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, Codigo) and (Codigo = 0);
 end;
 
-{ Aceita so letras, numeros e os separadores de ids e tokens; sem aspas, sem
-  espaco, sem & | < > ^ %. O valor entra numa linha de comando, entao nada de
-  caractere especial passa. }
-function ValorSeguro(const S: String): Boolean;
-var
-  I: Integer;
-  C: Char;
+function CaminhoDoPrograma: String;
 begin
-  Result := True;
-  for I := 1 to Length(S) do
-  begin
-    C := S[I];
-    if not (((C >= 'a') and (C <= 'z')) or ((C >= 'A') and (C <= 'Z')) or ((C >= '0') and (C <= '9'))
-            or (Pos(C, '-_.~') > 0)) then
-    begin
-      Result := False;
-      Exit;
-    end;
-  end;
+  Result := ExpandConstant('{app}\ReiPairRemoto.exe');
 end;
 
-function EhHex(const S: String): Boolean;
+// Encerra o ReiPair Remoto antes de copiar ou apagar arquivos (2.3.65.25.23): o X da janela so esconde o programa, entao o CloseApplications sozinho nao basta.
+// 1) pede a saida limpa ao proprio programa (ReiPairRemoto.exe -sair, que acha a janela da instancia na sessao do instalador);
+// 2) aguarda ate ~5 s e encerra a forca so os processos cujo caminho e exatamente {app}\ReiPairRemoto.exe, de qualquer usuario logado
+// (o instalador roda elevado). Nao toca na copia portatil nem em outro processo.
+procedure EncerrarReiPairRemoto;
 var
-  I: Integer;
-  C: Char;
+  Codigo: Integer;
+  Exe, Script: String;
 begin
-  Result := True;
-  for I := 1 to Length(S) do
-  begin
-    C := S[I];
-    if not (((C >= '0') and (C <= '9')) or ((C >= 'a') and (C <= 'f')) or ((C >= 'A') and (C <= 'F'))) then
-    begin
-      Result := False;
-      Exit;
-    end;
-  end;
-end;
-
-{ Valida "<uuid>:<token>" (mesma ValorSeguro; uuid 8-4-4-4-12 em hex; token hex de 32 a 128).
-  Devolve as partes em minusculas. }
-function DadosConviteValidos(const Bruto: String; var Disp, Tok: String): Boolean;
-var
-  T, Resto: String;
-  P: Integer;
-begin
-  Result := False;
-  T := Trim(Bruto);
-  P := Pos(':', T);
-  if P = 0 then Exit;
-  Resto := Copy(T, P + 1, Length(T));
-  if Pos(':', Resto) > 0 then Exit;
-  Disp := Copy(T, 1, P - 1);
-  Tok := Resto;
-  if not (ValorSeguro(Disp) and ValorSeguro(Tok)) then Exit;
-  if Length(Disp) <> 36 then Exit;
-  if (Disp[9] <> '-') or (Disp[14] <> '-') or (Disp[19] <> '-') or (Disp[24] <> '-') then Exit;
-  if not EhHex(Copy(Disp, 1, 8) + Copy(Disp, 10, 4) + Copy(Disp, 15, 4) + Copy(Disp, 20, 4) + Copy(Disp, 25, 12)) then Exit;
-  if (Length(Tok) < 32) or (Length(Tok) > 128) or (not EhHex(Tok)) then Exit;
-  Disp := Lowercase(Disp);
-  Tok := Lowercase(Tok);
-  Result := True;
-end;
-
-{ B4: a pasta de instalacao tem de ficar dentro de Arquivos de Programas. Recusa
-  /DIR para qualquer outro lugar (o servico roda como SYSTEM e lanca um .exe de la). }
-function PastaPermitida: Boolean;
-var
-  Base, Dir: String;
-begin
-  Base := Lowercase(ExpandConstant('{autopf}')) + '\';
-  Dir := Lowercase(WizardDirValue) + '\';
-  Result := (Pos(Base, Dir) = 1) and (Pos('..', Dir) = 0);
+  Exe := CaminhoDoPrograma;
+  if FileExists(Exe) then
+    Exec(Exe, '-sair', '', SW_HIDE, ewWaitUntilTerminated, Codigo);
+  StringChangeEx(Exe, '''', '''''', True);
+  Script := '$p=''' + Exe + '''; ' +
+    '$f={Get-Process -Name ReiPairRemoto -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $p}}; ' +
+    'for($i=0;$i -lt 10;$i++){ if(-not (& $f)){break}; Start-Sleep -Milliseconds 500 }; ' +
+    '& $f | Stop-Process -Force -ErrorAction SilentlyContinue';
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' + Script + '"', '', SW_HIDE, ewWaitUntilTerminated, Codigo);
 end;
 
 function InitializeSetup: Boolean;
@@ -164,119 +121,106 @@ begin
   Result := True;
   if WizardSilent then
   begin
-    MsgBox('Este instalador nao tem modo silencioso: o dono do computador precisa ler o aviso, criar a senha e aprovar o vinculo.', mbError, MB_OK);
+    MsgBox('Este instalador nao tem modo silencioso: o servico da tela segura roda como SYSTEM e a instalacao precisa ser vista por quem a faz.', mbError, MB_OK);
     Result := False;
+  end;
+end;
+
+function Servico(const Params: String): Integer;
+var
+  Codigo: Integer;
+begin
+  Result := -1;
+  if FileExists(ExpandConstant('{app}\reipair-servico.exe')) then
+    if Exec(ExpandConstant('{app}\reipair-servico.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, Codigo) then
+      Result := Codigo;
+end;
+
+{ R1: vincula o ajudante a este usuario SO na primeira instalacao, SO se ele ainda nao tem vinculo, e depois de o administrador CONFIRMAR o computador_id que sera
+  vinculado (lido do registro.json do usuario, que o proprio usuario pode editar). Codigo 3 do comando = ja vinculado: nada a fazer, sem perguntar. Em atualizacao
+  nao faz nada. O id confirmado e passado em --id: se o registro mudar entre a pergunta e a gravacao, o comando recusa. }
+procedure VincularAjudanteComConfirmacao;
+var
+  Codigo: Integer;
+  Arq: String;
+  Id: AnsiString;
+  Comando: String;
+begin
+  if EhAtualizacao then
     Exit;
-  end;
-end;
-
-procedure InitializeWizard;
-begin
-  if not PastaPermitida then
+  Comando := ExpandConstant('{app}') + '\reipair-servico.exe';
+  Arq := ExpandConstant('{tmp}\vinculo-id.txt');
+  DeleteFile(Arq);
+  Id := '';
+  Codigo := -1;
+  if Exec(Comando, 'vincular-ajudante --consultar --saida "' + Arq + '"', '', SW_HIDE, ewWaitUntilTerminated, Codigo) and (Codigo = 3) then
+    Exit; { ja existe vinculo para este usuario: o instalador nao mexe }
+  if (Codigo = 0) and LoadStringFromFile(Arq, Id) and (Length(Id) = 36) then
   begin
-    MsgBox('A pasta de instalacao precisa ficar em Arquivos de Programas. O instalador sera fechado.', mbError, MB_OK);
-    Abort;
-  end;
-
-  { Atualizacao (B8): se ja ha acesso valido, NAO pede convite nem senha de novo. }
-  AcessoJaExistia := False;
-  if FileExists(ExpandConstant('{autopf}\ReiPair Remoto\reipair-servico.exe')) then
-    AcessoJaExistia := Exec(ExpandConstant('{autopf}\ReiPair Remoto\reipair-servico.exe'), 'status -configurado', '', SW_HIDE, ewWaitUntilTerminated, ResultadoStatus) and (ResultadoStatus = 0);
-
-  PgAviso := CreateOutputMsgMemoPage(wpWelcome, 'Acesso permanente',
-    'Leia com atencao antes de continuar',
-    'O que este programa faz:',
-    'Ao continuar, a loja que enviou o convite podera ver a tela deste computador e, se voce permitir, controlar o mouse e o teclado, mesmo quando voce nao estiver na frente dele. Isso SO acontece com a senha que voce vai criar agora.' + #13#10 + #13#10 +
-    'O nome da loja sera mostrado na proxima etapa, vindos do servidor da ReiPair depois de conferir o seu convite.' + #13#10 + #13#10 +
-    'Voce sera avisado a cada acesso (aviso na tela e mensagem ao contato cadastrado) e uma faixa ficara visivel durante toda a sessao.' + #13#10 + #13#10 +
-    'Para remover o acesso a qualquer momento: desinstale este programa em "Aplicativos instalados" ou use o comando "remover-acesso".' + #13#10 + #13#10 +
-    'ATENCAO: bancos e orgaos publicos NUNCA pedem acesso remoto ao seu computador. Continue somente se foi voce quem pediu este acesso.');
-
-  PgOpcoes := CreateInputOptionPage(PgAviso.ID, 'Opcoes do dono do computador',
-    'Voce decide', 'Marque apenas o que voce aceita:', False, False);
-  PgOpcoes.Add('Permitir o MODO PRIVACIDADE (a tela deste computador fica preta enquanto o tecnico trabalha; so funciona se a loja tambem permitir)');
-  PgOpcoes.Add('Exigir SEGUNDO FATOR: alem da senha, um codigo do aplicativo autenticador a cada acesso (recomendado)');
-  PgOpcoes.Values[0] := False;  { privacidade: desmarcada por padrao }
-  PgOpcoes.Values[1] := True;   { segundo fator: marcado por padrao }
-
-  { Dados do convite colados pelo dono (nao existem como parametro de linha de comando). Pulada numa atualizacao. }
-  PgConvite := CreateInputQueryPage(PgOpcoes.ID, 'Dados do convite',
-    'Cole o convite enviado pela loja',
-    'Cole abaixo o texto no formato <identificador>:<codigo>, exatamente como a loja enviou ao seu contato cadastrado.');
-  PgConvite.Add('Dados do convite:', False);
-end;
-
-function ShouldSkipPage(PageID: Integer): Boolean;
-begin
-  Result := False;
-  if (PgConvite <> nil) and (PageID = PgConvite.ID) and AcessoJaExistia then Result := True;
-end;
-
-function NextButtonClick(CurPageID: Integer): Boolean;
-begin
-  Result := True;
-  if (PgConvite <> nil) and (CurPageID = PgConvite.ID) then
-  begin
-    if not DadosConviteValidos(PgConvite.Values[0], ConviteDisp, ConviteTok) then
+    if MsgBox('O ajudante da tela segura sera vinculado a este usuario e ao computador abaixo (ID lido de registro.json, na pasta do usuario):' + #13#10#13#10 +
+              String(Id) + #13#10#13#10 +
+              'So continue se este e o computador desta pessoa e o ID bate com o que o ReiPair Remoto mostra na tela dela. Vincular agora?', mbConfirmation, MB_YESNO) = IDYES then
     begin
-      MsgBox('O convite nao esta no formato esperado (<identificador>:<codigo>) ou tem caracteres nao permitidos. Copie de novo, inteiro, o texto que a loja enviou, ou peca um novo convite.', mbError, MB_OK);
-      Result := False;
-    end;
-  end;
-end;
-
-{ Atualizacao: para o servico antes de trocar os arquivos (B8). }
-function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-  Codigo: Integer;
-begin
-  Result := '';
-  if AcessoJaExistia then
-    Exec(ExpandConstant('{app}\reipair-servico.exe'), 'parar', '', SW_HIDE, ewWaitUntilTerminated, Codigo);
-end;
-
-{ Roda o passo interativo "configurar" num console: o dono ve o nome da loja
-  (do servidor), cria a senha (sem eco), confirma o segundo fator e ve o codigo de
-  aprovacao e a impressao digital. Numa atualizacao (B8) NAO roda. }
-procedure CurStepChanged(CurStep: TSetupStep);
-var
-  Params, ArqToken: String;
-  Codigo: Integer;
-  Rodou: Boolean;
-begin
-  if CurStep <> ssPostInstall then Exit;
-  if AcessoJaExistia then Exit;
-
-  { O token NAO vai por argv: arquivo temporario so com o token, e na linha de comando vai so o CAMINHO. O
-    configurar le e APAGA o arquivo antes de abrir o terminal (recusa link e ponto de reanalise). O DeleteFile
-    abaixo e so a garantia de que nada sobra se o programa nem chegou a abrir. }
-  ArqToken := ExpandConstant('{tmp}\convite.tmp');
-  SaveStringToFile(ArqToken, ConviteTok + #13#10, False);
-  Params := 'configurar -dispositivo "' + ConviteDisp + '" -token-arquivo "' + ArqToken + '"';
-  if PgOpcoes.Values[0] then Params := Params + ' -tela-preta';
-  if PgOpcoes.Values[1] then Params := Params + ' -2fa';
-
-  { SW_SHOWNORMAL: o console precisa aparecer para o dono digitar a senha. }
-  Rodou := Exec(ExpandConstant('{app}\reipair-servico.exe'), Params, ExpandConstant('{app}'), SW_SHOWNORMAL, ewWaitUntilTerminated, Codigo);
-  DeleteFile(ArqToken);
-  ConviteTok := '';
-  ConviteDisp := '';
-  PgConvite.Values[0] := '';
-  if Rodou and (Codigo = 0) then
-    ConfigurouAgora := True
+      if not Exec(Comando, 'vincular-ajudante --id ' + String(Id), '', SW_HIDE, ewWaitUntilTerminated, Codigo) or (Codigo <> 0) then
+        MsgBox('Nao foi possivel vincular o ajudante (o ID do computador mudou ou houve erro). Rode depois, num PowerShell como administrador, na conta do usuario: ' +
+               '& "' + ExpandConstant('{app}') + '\reipair-servico.exe" vincular-ajudante', mbError, MB_OK);
+    end
+    else
+      MsgBox('O ajudante NAO foi vinculado. Sem isso ele recusa tudo. Para vincular depois: abra o ReiPair Remoto, confira o ID e rode num PowerShell como administrador, na conta do usuario: ' +
+             '& "' + ExpandConstant('{app}') + '\reipair-servico.exe" vincular-ajudante', mbInformation, MB_OK);
+  end
   else
+    MsgBox('Falta um passo para as janelas de permissao do Windows (UAC): vincular o ajudante da tela segura a este usuario. Numa primeira instalacao isto e esperado (o programa precisa ser aberto uma vez para gerar o ID). ' +
+           'Abra o ReiPair Remoto, espere o ID de 9 digitos aparecer e, num PowerShell como administrador, rode: ' +
+           '& "' + ExpandConstant('{app}') + '\reipair-servico.exe" vincular-ajudante   (use a mesma conta do usuario do computador). Sem isso o ajudante recusa tudo.', mbInformation, MB_OK);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  EhAtualizacao := FileExists(ExpandConstant('{app}\reipair-servico.exe'));
+  { Atualizacao ou troca da versao portatil: para o ajudante e o programa ANTES de trocar os arquivos (assim os .exe nao estao em uso). }
+  Servico('parar-ajudante');
+  EncerrarReiPairRemoto;
+  Result := '';
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  EncerrarReiPairRemoto;
+  Result := True;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
   begin
-    ConfigFalhou := True;
-    MsgBox('A configuracao do acesso permanente nao foi concluida (codigo ' + IntToStr(Codigo) + '). Nada foi ativado e o programa sera removido.', mbError, MB_OK);
+    { Servico do ajudante da tela segura: instalar confere dono e ACL da pasta e dos .exe (recusa instalacao com permissao frouxa) e e idempotente. }
+    { Vinculo (A1): o ajudante so aceita o computador que o administrador liga ao usuario (ajudante.json). O comando le o registro.json do usuario que esta rodando este
+      instalador (o programa precisa ter sido aberto uma vez para o ID existir). Se ainda nao existir, o instalador avisa e o vinculo e feito depois, com o comando abaixo.
+      O vinculo NAO e refeito em atualizacao nem trocado se ja existir (R1): trocar so com o comando manual e --trocar. }
+    if Servico('instalar-ajudante') <> 0 then
+      MsgBox('O servico do ajudante da tela segura NAO foi instalado. Veja o roteiro de teste (passo de diagnostico) ou reinstale como administrador.', mbError, MB_OK)
+    else
+    begin
+      VincularAjudanteComConfirmacao;
+    end;
+    if (Servico('iniciar-ajudante') <> 0) then
+      MsgBox('O programa foi instalado, mas o servico do ajudante da tela segura NAO foi iniciado. Sem ele, janelas de permissao do Windows (UAC, Seguranca do Windows) ' +
+             'continuam travando a tela do tecnico. Veja o roteiro de teste (passo de diagnostico) ou reinstale como administrador.', mbError, MB_OK);
+    { Apaga a regra de mesmo nome E mesmo caminho antes: nunca duplica e nao mexe na regra de outra copia. Sem regra antiga o netsh devolve erro, ignorado. }
+    Netsh('advfirewall firewall delete rule name="{#Regra}" program="' + CaminhoDoPrograma + '"');
+    if not Netsh('advfirewall firewall add rule name="{#Regra}" dir=in action=allow program="' + CaminhoDoPrograma +
+         '" protocol=UDP profile=private,public enable=yes') then
+      MsgBox('Nao foi possivel criar a regra do Firewall (entrada UDP). O programa funciona mesmo assim; use o botao "Liberar no firewall" dentro dele.', mbInformation, MB_OK);
   end;
 end;
 
-{ So se ESTE instalador criou o acesso e a configuracao falhou e que ele se desfaz.
-  Numa atualizacao que falhe, o acesso valido que ja existia NUNCA e apagado (B8). }
-procedure DeinitializeSetup;
-var
-  Codigo: Integer;
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if ConfigFalhou and (not AcessoJaExistia) then
-    Exec(ExpandConstant('{app}\unins000.exe'), '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewNoWait, Codigo);
+  if CurUninstallStep = usUninstall then
+  begin
+    Netsh('advfirewall firewall delete rule name="{#Regra}" program="' + CaminhoDoPrograma + '"');
+    { Sempre apaga a entrada de inicio do usuario (quem a criou foi o proprio programa; o valor pode existir mesmo se a tarefa nao foi marcada). }
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'ReiPairRemoto');
+  end;
 end;

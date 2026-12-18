@@ -60,6 +60,166 @@ GERAR O INSTALADOR (nao gerado: o Inno Setup nao esta instalado neste computador
                                          /dispositivo e /token NAO existem; o token vai ao "configurar" por um arquivo temporario lido e APAGADO na hora (-token-arquivo), nao por argv)
   Modo silencioso e RECUSADO de proposito (trava 10 da 2.3.65.9).
 
+=====================================================================================
+0.6.0  AJUDANTE DA TELA SEGURA (UAC, "Seguranca do Windows"/Windows Hello, Ctrl+Alt+Del, bloqueio)
+=====================================================================================
+PROBLEMA: essas janelas abrem na area de trabalho SEGURA (Winlogon). O programa comum roda na sessao do usuario e nao
+duplica a tela nem injeta entrada la (log: DXGI 0x80070005, "BitBlt falhou", "50 falhas seguidas"). So um processo SYSTEM
+na sessao do console alcanca (doc: DuplicateOutput exige LocalSystem na area segura; OpenInputDesktop/SetThreadDesktop).
+
+DESENHO ESCOLHIDO (decisao a revisar pelo Opus): o ReiPairRemoto.exe (0.5.x) continua dono da identidade, da presenca, do
+consentimento e da sessao WebRTC. Um SERVICO novo, "ReiPairRemotoAjudante" (LocalSystem, automatico), mantem na sessao do
+console o processo "ReiPairRemoto.exe -ajudante-seguro" (SYSTEM, lancado por WTSQueryUserToken/token SYSTEM com sessao
+trocada, dentro de um Job KILL_ON_JOB_CLOSE). O ajudante so entrega pixels da tela segura e injeta mouse/teclado nela,
+por um pipe local (\\.\pipe\reipair-remoto-ajudante). O fluxo antigo do E5 (servico "ReiPairRemoto" com presenca propria,
+configurar/convite) NAO foi ligado ao programa e NAO faz parte da 0.6.0 (o instalador completo nao o usa).
+
+O QUE JA EXISTIA (E5): lancador (token SYSTEM + sessao do console + Job), validacao de pedido de lancamento, pipe com ACL,
+integridade da pasta de instalacao (seguro/), kardianos/service. NAO existia: o processo de captura "-sessao-permanente"
+(o agente nunca entendeu esse argumento), a regra de seguir o desktop, a recriacao de DXGI na troca, a entrada na tela
+segura, o aviso ao tecnico e o servico do ajudante. O comentario A CONFIRMAR de lancador/desktop_windows.go era isso.
+
+O QUE FOI FEITO (testado por testes Go; so o conjunto instalado e A CONFIRMAR):
+  agente/ajudante/        regra pura: classificar desktop (Default/Winlogon/Screen-saver/acesso negado = seguro), maquina de
+                          estados (fonte local | ajudante | nenhuma, confirmacao de 2 observacoes para voltar, aviso ao tecnico),
+                          formato dos quadros do pipe (limites ANTES de alocar), autorizador (reconfere o PEDIDO assinado pelo
+                          servidor com a chave FIXA do binario, validade, nonce de uso unico; controle so se o pedido assinado
+                          o concede), decisao de lancar/reiniciar/derrubar o ajudante (troca de sessao/usuario, logoff)
+  agente/ (build windows) desktop_windows.go (OpenInputDesktop/SetThreadDesktop), ajudante_windows.go (pipe, conferencia do
+                          cliente por sessao e caminho do exe, SendSAS), ajudante_cliente.go/ajudante_servidor.go (logica
+                          testada com pipe em memoria), captura_loop.go (a cada ~100 ms observa o desktop; mudou = recria
+                          captura na hora, sem a espera crescente), sessao.go (aviso ao tecnico e pedido de Ctrl+Alt+Del)
+  agente/permanente/servico/ajudante.go + cmd/reipair-servico/ajudante.go: servico e supervisor (SupervisorAjudante)
+  protocolo: mensagem "tela_segura" (agente -> tecnico; est = normal | seguro_ajudante | seguro_sem_acesso | captura_falhando | seguro_bloqueado)
+             e "cad" (tecnico -> agente, Ctrl+Alt+Del). Lado do tecnico: reipairsys-app/src/acesso-remoto/dominio/protocolo.ts,
+             adaptadores/conexao-remota.ts e features/acesso-remoto/VisualizadorRemoto.tsx (faixa de aviso + botao Ctrl+Alt+Del);
+             pagina de laboratorio: pagina/app.js e index.html (so o aviso).
+  Instalador completo (instalador/reipair-remoto.iss): instala ReiPairRemoto.exe + reipair-servico.exe, registra e inicia o
+  servico, mesmo AppId e pasta do portatil (atualiza no lugar), encerra o programa antes de copiar e remove o servico ao
+  desinstalar. Trava de instancia unica por sessao no programa: copia portatil em outra pasta nao responde junto.
+
+REVISAO OPUS DA 0.6.0 (A1 a A9, A3 so a parte local) - O QUE MUDOU:
+  A1  O ajudante NAO aceita mais o id de computador que o programa informa. O id vem de %ProgramData%\ReiPair Remoto\ajudante.json
+      (dono Administradores, ACL so SYSTEM e Administradores; lido com seguro.Arquivos{Estrito}), que mapeia o SID do usuario do console
+      para o computador_id dele. Quem grava e o comando ELEVADO "reipair-servico.exe vincular-ajudante" (o instalador o chama depois de
+      instalar-ajudante). O campo "computador" do Ola e ignorado. Sem vinculo o ajudante recusa tudo ("nao autorizado").
+      RISCO DOCUMENTADO: o comando le o id de %LOCALAPPDATA%\ReiPair\Remoto\registro.json do usuario (o programa 0.5.x/0.6.x guarda a
+      identidade ali) e esse arquivo e gravavel pelo usuario; quem o adultera ANTES de um administrador rodar o comando escolhe o id vinculado.
+      Depois do vinculo o usuario nao altera nada. Se o administrador que elevou for outra conta, o vinculo vale para a conta dele (falha segura).
+      Numa primeira instalacao o ID ainda nao existe: o instalador avisa e o comando e rodado depois de abrir o programa uma vez.
+      CORRECAO (R1, 0.6.0): vincular-ajudante NAO troca um vinculo que ja existe para o usuario: avisa (mostra o id atual e o do registro.json) e sai com
+      codigo 3, sem gravar. Trocar de proposito exige --trocar. O instalador so vincula na PRIMEIRA instalacao, so se o usuario ainda nao tem vinculo, e
+      mostra ao administrador o computador_id (Sim/Nao) antes; passa o id confirmado em --id (se o registro mudar no meio, o comando recusa). Em
+      atualizacao o instalador nunca revincula. Opcoes: vincular-ajudante [--trocar] [--consultar [--saida ARQ]] [--id UUID].
+  A2  O ajudante (SYSTEM) so captura e injeta com o desktop de entrada = Winlogon ou protetor de tela. Na area comum (Default) ou
+      desconhecida: TCapturar e TInjetar sao recusados e Anexar recusa o desktop comum (desktop_windows.go).
+      CORRECAO (R3): a regra do ajudante agora e uma LISTA FECHADA (ajudante.PermitidoAoAjudante): so "Winlogon" e "Screen-saver" (sem diferenciar
+      maiusculas); qualquer outro nome (vazio, "Default", area criada por outro programa) e recusado. Classificar (aviso de tela segura no programa do
+      usuario) nao mudou: nome desconhecido continua contando como seguro ali, so para mostrar o aviso (lado conservador).
+  A3  (local) O programa so conecta ao ajudante depois de retido=false (codigo confirmado pelo dono ou senha aceita; ambiente.aoLiberar) e
+      so manda entrada com o despachante liberado (seguidor.LiberarEntrada). A conexao do ajudante vale no maximo 2 h (era 12 h). Como o
+      pedido assinado vale 60 s no servidor e o dono pode levar ate 2 min para confirmar, o ajudante aceita o pedido ate 3 min DEPOIS do
+      vencimento (FolgaPosAceite); assinatura, computador vinculado e nonce de uso unico continuam valendo. A proposta definitiva (ticket
+      pos-aceite assinado pelo servidor, com o perfil efetivo) esta no relatorio da revisao; nao foi implementada.
+  A4  O pipe do ajudante e criado UMA vez (dono SYSTEM, "O:SY") e reutilizado com DisconnectNamedPipe/ConnectNamedPipe: o nome nunca fica
+      livre entre conexoes. O programa abre com SECURITY_SQOS_PRESENT|SECURITY_IDENTIFICATION e, ANTES do Ola, confere o servidor: mesma
+      sessao, mesmo executavel instalado, dono do pipe = SYSTEM e (se o token for legivel) processo SYSTEM. Limite de quadro baixado de
+      256 MiB para 4K BGRA: 3840 x 2160 x 4 = 33.177.600 bytes (31,6 MiB) + 16 de cabecalho; o ajudante nunca le TQuadro do programa.
+      Monitor acima de 4K em area (ex.: 5K) nao e atendido pelo ajudante (A CONFIRMAR se algum cliente tem).
+  A5  Se a sessao termina enquanto a conexao com o ajudante e feita, a conexao e fechada na hora (seguidor.Encerrar/DefinirAjudante).
+  A6  Leitura e escrita do pipe sao OVERLAPPED; Close de outra goroutine cancela (CancelIoEx) e espera as operacoes pendentes antes de
+      desconectar ou fechar o handle (canal/pipe_windows.go, esAssincrona).
+  A7  A ACL do pipe da ao usuario so GRGW (leitura e escrita), nao GA; SYSTEM continua com GA.
+  A9  rodarAjudanteSeguro chama SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) antes de qualquer outra coisa.
+  PRIVACIDADE  Em sessao com aceite do dono ("com_aceite"), enquanto a sessao esta BLOQUEADA (Win+L; WTSSessionInfoEx) o ajudante nao
+      injeta mouse, teclado nem Ctrl+Alt+Del e o tecnico recebe o aviso "seguro_bloqueado" (o video continua). UAC e "Seguranca do
+      Windows" seguem permitidos. Em acesso sem supervisao o bloqueio nao pausa (e o proposito: o tecnico digita a senha do computador).
+      A CONFIRMAR no Windows real: o valor de SessionFlags no Win+L e se o UAC NAO aparece como bloqueado; se a consulta falha, pausa.
+
+JANELA "SEGURANCA DO WINDOWS" (senha salva do navegador / Windows Hello / PIN) - o que se sabe e o que nao:
+  O remoto.log do PC do Davi mostra a MESMA assinatura do UAC (DXGI_ERROR_ACCESS_LOST seguido de DuplicateOutput 0x80070005,
+  depois rajadas de BitBlt falhando), o que indica que a area de entrada deixou de ser a comum. Isso e um indicio, NAO prova:
+  nao verifiquei na documentacao que o CredentialUIBroker usa a area segura. Por isso o tratamento cobre os DOIS casos:
+  (a) se o desktop de entrada nao e o Default (ou o usuario nao consegue abri-lo): tela segura, o ajudante assume;
+  (b) se o desktop e o Default mas a captura falha em sequencia (janela protegida/UIPI/troca em andamento): aviso
+      "captura_falhando" ao tecnico, sem martelar. Em ambos o tecnico recebe o aviso "janela de seguranca do Windows aberta".
+  O log do programa registra cada troca ("tela segura: fonte=... aviso=..."): o teste 6 abaixo confirma qual caso e.
+
+RISCOS/POLITICAS A CONFIRMAR: SendSAS (Ctrl+Alt+Del por software) so funciona com a politica SoftwareSASGeneration permitindo
+servicos; o programa NAO altera essa politica (leia: Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System -Name SoftwareSASGeneration).
+DXGI na area Winlogon como SYSTEM (cai para GDI sozinho se falhar). Lancamento SYSTEM na sessao do console (token com sessao trocada).
+
+ROTEIRO DE TESTE MANUAL 0.6.0 (use uma VM ou um PC que NAO esteja em uso; conta administradora; PowerShell)
+----------------------------------------------------------------------------------------------------------
+ 1. Conferir os arquivos (dist\SHA256SUMS.txt):  Get-FileHash dist\ReiPairRemoto.exe, dist\reipair-servico.exe -Algorithm SHA256
+ 2. Instalar: executar instalador\saida\ReiPairRemoto-Instalador.exe (compilar antes com o Inno Setup; ver abaixo). Nao ha modo
+    silencioso. Depois:
+      Get-Service ReiPairRemotoAjudante                     # Status Running, StartType Automatic
+      sc.exe qfailure ReiPairRemotoAjudante                 # reinicia em 5 s
+      Get-CimInstance Win32_Process -Filter "Name='ReiPairRemoto.exe'" | Select ProcessId,SessionId,CommandLine
+      (Get-Process -Id <PID do que tem -ajudante-seguro> -IncludeUserName).UserName    # NT AUTHORITY\SYSTEM, SessionId = a do console (nao 0)
+      Get-Content "$env:ProgramData\ReiPair Remoto\ajudante.log" -Tail 20
+    Deve haver UM unico ReiPairRemoto.exe de janela por sessao (o da bandeja) e UM com -ajudante-seguro.
+ 2b. VINCULAR (obrigatorio so na PRIMEIRA vez; sem isso o ajudante recusa tudo, ajudante.log: "vinculo do ajudante ausente"). Numa primeira
+    instalacao o instalador mostra o computador_id lido do registro.json e pergunta Sim/Nao; se o programa ainda nao gerou o ID, avisa que falta
+    este passo. Conferir que o ID mostrado e o do computador. Atualizar por cima NAO revincula. Abra o ReiPair Remoto, espere o ID de 9 digitos
+    aparecer e, num PowerShell COMO ADMINISTRADOR NA CONTA DO USUARIO DO COMPUTADOR:
+      & "C:\Program Files\ReiPair Remoto\reipair-servico.exe" vincular-ajudante     # "Ajudante vinculado: usuario S-1-5-21-... -> computador <uuid>"
+      icacls "$env:ProgramData\ReiPair Remoto\ajudante.json"                         # so SYSTEM e Administradores; Get-Acl: dono BUILTIN\Administradores
+      Restart-Service ReiPairRemotoAjudante                                           # opcional: relê o vinculo a cada conexao, nao precisa
+    Como usuario comum: type "$env:ProgramData\ReiPair Remoto\ajudante.json" deve dar acesso negado; e o comando sem elevar deve recusar.
+    Segunda execucao do mesmo comando: deve AVISAR "ja esta vinculado ... nada foi alterado" e sair com codigo 3 ($LASTEXITCODE = 3), sem mudar o arquivo.
+    So para trocar de proposito (computador novo, ID novo conferido): vincular-ajudante --trocar. Para ver o que seria vinculado sem gravar: vincular-ajudante --consultar.
+ 3. Conectar: abrir o ReiPair Remoto, o tecnico pede acesso, o dono clica Aceitar, o tecnico libera o controle. No log do programa
+    (%LOCALAPPDATA%\ReiPair\Remoto\remoto.log) deve aparecer "ajudante da tela segura conectado" SO DEPOIS de o dono confirmar o codigo (antes disso
+    nao ha conexao: ajudante.log nao registra "autorizada" ate o Sim) e o ajudante.log "sessao ... autorizada".
+ 4. UAC: no computador, Start-Process notepad -Verb RunAs.
+    Esperado: a faixa "Janela de seguranca do Windows aberta..." aparece para o tecnico, o video MOSTRA o UAC (nao trava), o tecnico
+    clica Sim com o mouse, a faixa some e o Bloco de Notas abre elevado. remoto.log: "tela segura: fonte=ajudante aviso=seguro_ajudante"
+    e depois "fonte=local aviso=normal". Repetir com o tecnico escolhendo Nao.
+ 5. Ver o limite sem ajudante: Stop-Service ReiPairRemotoAjudante e repetir o passo 4 (nova sessao). Esperado: o tecnico ve o aviso
+    "seguro_sem_acesso" (o video para, mas o aviso explica) e, depois que alguem fecha o UAC no computador, o video volta.
+    Start-Service ReiPairRemotoAjudante no fim.
+ 6. Senha salva com Windows Hello (caso do Davi): no Edge/Chrome, abrir um site com senha salva e clicar para preencher; aparece a janela
+    "Seguranca do Windows" (PIN/digital). Esperado: o mesmo aviso do passo 4 e o tecnico ve e digita o PIN, ou, se a janela NAO usa a
+    area segura, o aviso "captura_falhando" ou nenhum aviso e video normal. ANOTAR qual dos tres ocorreu e o trecho de
+    "tela segura: ..." do remoto.log; confirma ou derruba o indicio acima. Get-Process CredentialUIBroker (so para registrar).
+ 7. Ctrl+Alt+Del: o tecnico clica o botao Ctrl+Alt+Del. Se aparecer a tela azul de opcoes: ok, e o tecnico a ve e a fecha.
+    Se nada acontecer: ver o ajudante.log ("SendSAS ... A CONFIRMAR"): e a politica SoftwareSASGeneration; o dono decide se a altera.
+ 8. Bloquear e desbloquear: rundll32.exe user32.dll,LockWorkStation. Esperado: o tecnico ve a tela de bloqueio (area segura, via
+    ajudante). Em sessao COM ACEITE do dono: o tecnico recebe "seguro_bloqueado" e o mouse/teclado/Ctrl+Alt+Del dele ficam pausados
+    (ajudante.log: "entrada pausada"); o dono desbloqueia com PIN/senha e o video e o controle voltam sozinhos. Em acesso SEM SUPERVISAO
+    o tecnico pode digitar a senha do computador. ANOTAR o que ocorreu (o valor de SessionFlags do Win+L e A CONFIRMAR) e conferir que o UAC
+    (passo 4) NAO e tratado como bloqueio.
+ 9. Troca de sessao e logoff: logoff (ou trocar de usuario). Esperado: a sessao remota cai (o programa e da sessao do usuario), o ajudante
+    e derrubado; ao logar de novo o servico lanca outro em ate ~2 s (Get-CimInstance do passo 2) com a nova sessao.
+10. Dois agentes: com o programa instalado aberto, abrir uma copia portatil de outra pasta. Esperado: aviso "ja esta aberto" e a copia fecha.
+11. Seguranca (negativos): (a) como usuario comum, ligar ao pipe e mandar lixo:
+      $p = New-Object IO.Pipes.NamedPipeClientStream('.','reipair-remoto-ajudante','InOut'); $p.Connect(3000); $p.WriteByte(1)
+    Esperado: conexao derrubada (o cliente nao e o ReiPairRemoto.exe instalado) e ajudante.log "nao e o programa instalado: recusado".
+    (b) com a sessao sem controle (perfil so ver) o botao Ctrl+Alt+Del e o mouse na tela segura NAO agem ("entrada ignorada" no log).
+    (c) Get-NetTCPConnection / Get-NetUDPEndpoint -OwningProcess <PID do ajudante>: nenhuma porta aberta pelo ajudante nem pelo servico.
+    (d) Pedido de OUTRO computador: apague o vinculo (como administrador, Remove-Item "$env:ProgramData\ReiPair Remoto\ajudante.json") e
+    abra uma sessao: o ajudante recusa ("nao autorizado"; ajudante.log: "vinculo do ajudante ausente") e o tecnico ve "seguro_sem_acesso".
+    Rode vincular-ajudante de novo para voltar (com o arquivo apagado nao ha vinculo, entao nao precisa de --trocar). Com um ajudante.json editado a mao por usuario comum: nao e possivel (acesso negado); se o
+    arquivo ficar com dono ou ACL frouxos o ajudante o recusa.
+    (e) Area comum: com a sessao conectada e o UAC FECHADO, ajudante.log nao deve registrar captura nem injecao (so a tela segura).
+    (e2) Desktop proprio (R3): como usuario comum, criar outra area de trabalho nomeada (ex.: um programa de teste que chame CreateDesktop("Teste") e
+    SwitchDesktop) com a sessao conectada. Esperado: o ajudante NAO captura nem injeta nela (ajudante.log: "desktop de entrada nao e a tela segura") e o
+    tecnico ve o aviso de tela segura sem video (seguro_sem_acesso); so Winlogon e protetor de tela sao aceitos.
+    (e3) Vinculo adulterado (R1): como usuario comum, editar registro.json trocando computador_id por outro UUID e, como administrador, rodar
+    vincular-ajudante: deve avisar "ja vinculado ... DIFERENTE" (codigo 3) e NAO alterar ajudante.json; restaurar o registro.json depois.
+    (f) Pipe ocupado: com o servico parado, um processo comum que crie \\.\pipe\reipair-remoto-ajudante NAO e aceito pelo programa
+    (ele recusa o servidor por dono do pipe diferente de SYSTEM; remoto.log: "o dono do pipe do ajudante nao e confiavel").
+    (g) Sessao encerrada: depois do fim da sessao remota nenhum processo SYSTEM continua capturando (ajudante.log: conexao encerrada) e uma
+    segunda conexao com o mesmo pedido assinado e recusada ("pedido ja usado").
+12. Desinstalar (Aplicativos instalados): Get-Service ReiPairRemotoAjudante deve dar erro de "nao encontrado"; nenhum ReiPairRemoto.exe
+    em execucao; a pasta C:\Program Files\ReiPair Remoto some; a regra de firewall "ReiPair Remoto" some.
+Diagnostico se o servico nao iniciar: Get-Content "$env:ProgramData\ReiPair Remoto\servico-ajudante.log" -Tail 30 e Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Service Control Manager'} -MaxEvents 10.
+Compilar o instalador: ISCC.exe instalador\reipair-remoto.iss (Inno Setup 6 NAO esta instalado neste computador: o .iss NAO foi compilado).
+Comandos novos: reipair-servico.exe instalar-ajudante | vincular-ajudante | desinstalar-ajudante | iniciar-ajudante | parar-ajudante | executar-ajudante.
+
+(O roteiro abaixo e o do E5 antigo e vale so para o servico "ReiPairRemoto" com convite, que nao faz parte da 0.6.0.)
 ROTEIRO DE TESTE MANUAL (use uma maquina virtual Windows 10 2004+ e Windows 11; conta administradora)
 ----------------------------------------------------------------------------------------------------
 Preparo

@@ -38,6 +38,7 @@ type config struct {
 	certificado *webrtc.Certificate // A3: um certificado DTLS por conexao de sinalizacao (so com -ticket)
 	verif       *verificacao        // A1/A2: compromisso e codigo da sessao em curso (so com -ticket)
 	semSup      *semSupSessao       // acesso sem supervisao: senha pelo DataChannel no lugar da confirmacao do codigo (nulo = sessao assistida)
+	ajudante    bool                // modo AJUDANTE da tela segura: so o servico o lanca (SYSTEM, sessao do console); sem janela, sem rede
 	liberarFW   bool                // so cria as regras do Firewall (relancado elevado) e sai
 	sair        bool                // so pede a saida limpa da instancia em execucao e sai (o instalador o chama antes de copiar/apagar)
 	ligarInicio bool                // so liga o inicio junto com o Windows (HKCU Run) e sai: o instalador o chama COMO O USUARIO original, nunca elevado
@@ -85,10 +86,14 @@ func main() {
 	flag.BoolVar(&c.cursor, "cursor", true, "desenha o ponteiro do mouse no video (o DXGI nao captura)")
 	flag.DurationVar(&c.keepalive, "keepalive", time.Second, "intervalo do quadro de manutencao com a tela parada")
 	flag.BoolVar(&c.minimizado, "minimizado", false, "abre a janela minimizada na barra de tarefas (usado pelo inicio junto com o Windows)")
+	flag.BoolVar(&c.ajudante, "ajudante-seguro", false, "uso interno do servico: ajudante da tela segura (UAC, Seguranca do Windows, Ctrl+Alt+Del); recusa rodar fora de SYSTEM")
 	flag.BoolVar(&c.liberarFW, "liberar-firewall", false, "cria as regras do Firewall do Windows para este executavel (exige administrador) e sai")
 	flag.BoolVar(&c.ligarInicio, "ligar-inicio", false, "liga \"Iniciar junto com o Windows\" para o usuario que o executa (HKCU Run) e sai")
 	flag.BoolVar(&c.sair, "sair", false, "pede a saida limpa da instancia do ReiPair Remoto em execucao nesta sessao (usado pelo instalador) e sai")
 	flag.Parse()
+	if c.ajudante {
+		os.Exit(rodarAjudanteSeguro())
+	}
 	if c.sair {
 		os.Exit(enviarPedidoSair())
 	}

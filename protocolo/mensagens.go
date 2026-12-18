@@ -38,10 +38,14 @@ const (
 	// navegador a confere com a chave publica lida do banco; o navegador manda o ATESTADO (assinado pelo servidor) da impressao DTLS dele e o programa o confere.
 	ImpressaoAgente = "imp_agente" // agente -> tecnico: sess, imp (AA:BB:...), car (carimbo, segundos Unix), sig (Ed25519 base64url)
 	Atestado        = "atestado"   // tecnico -> agente: kid, sess, imp, exp, sig (assinado pelo servidor)
-	AtestadoTamMax  = 1024         // bytes da mensagem "atestado"
-	SenhaTamMax     = 1024         // bytes da mensagem "senha" (senha de ate 128 caracteres, 4 bytes cada, mais o envelope)
-	TamanhoMax      = 512          // bytes por mensagem de entrada
-	CanalEntrada    = "entrada"
+	// Tela segura do Windows (0.6.0): UAC, "Seguranca do Windows" (Windows Hello/senha salva), Ctrl+Alt+Del e bloqueio ficam na area de trabalho
+	// segura, que o programa comum nao ve nem controla. O agente avisa o tecnico (em vez de parecer travado) e, com o ajudante do servico, continua.
+	TelaSegura     = "tela_segura" // agente -> tecnico: est = EstNormal | EstSeguroAjudante | EstSeguroSemAcesso | EstCapturaFalhando
+	CtrlAltDel     = "cad"         // tecnico -> agente: pede a sequencia Ctrl+Alt+Del (so o ajudante do servico consegue; sem ele e ignorada)
+	AtestadoTamMax = 1024          // bytes da mensagem "atestado"
+	SenhaTamMax    = 1024          // bytes da mensagem "senha" (senha de ate 128 caracteres, 4 bytes cada, mais o envelope)
+	TamanhoMax     = 512           // bytes por mensagem de entrada
+	CanalEntrada   = "entrada"
 )
 
 // Mensagem e o formato unico do DataChannel. Campos nao usados ficam zerados.
@@ -72,6 +76,28 @@ type Mensagem struct {
 	Exp  int64  `json:"exp,omitempty"`  // atestado: validade (segundos Unix)
 	Car  int64  `json:"car,omitempty"`  // imp_agente: carimbo (segundos Unix)
 	Sig  string `json:"sig,omitempty"`  // assinatura Ed25519 em base64url
+
+	Est string `json:"est,omitempty"` // em "tela_segura": estado (constantes Est*)
+}
+
+// Estados da mensagem "tela_segura".
+const (
+	EstNormal          = "normal"            // area de trabalho comum: video normal
+	EstSeguroAjudante  = "seguro_ajudante"   // tela segura aberta; o ajudante do servico esta mostrando e controlando
+	EstSeguroSemAcesso = "seguro_sem_acesso" // tela segura aberta; sem o ajudante o video para ate o dono resolver no computador
+	EstCapturaFalhando = "captura_falhando"  // area de trabalho comum, mas a captura falha em sequencia (janela protegida ou troca em andamento)
+	// EstSeguroBloqueado: sessao BLOQUEADA (Win+L) numa sessao com aceite do dono: o video continua, mas mouse e teclado do tecnico ficam PAUSADOS ate o dono
+	// desbloquear (privacidade: o tecnico nao digita a senha do dono). Em acesso sem supervisao a injecao no bloqueio e permitida (e o proposito dele).
+	EstSeguroBloqueado = "seguro_bloqueado"
+)
+
+// EstadoTelaSeguraValido diz se est e um dos estados conhecidos (quem recebe ignora o resto).
+func EstadoTelaSeguraValido(est string) bool {
+	switch est {
+	case EstNormal, EstSeguroAjudante, EstSeguroSemAcesso, EstCapturaFalhando, EstSeguroBloqueado:
+		return true
+	}
+	return false
 }
 
 var (
@@ -117,7 +143,7 @@ func Decodificar(dados []byte) (Mensagem, error) {
 		if _, ok := BuscarTecla(m.C); !ok {
 			return m, ErrTecla
 		}
-	case Ping:
+	case Ping, CtrlAltDel:
 	default:
 		return m, ErrTipo
 	}

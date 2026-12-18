@@ -32,7 +32,7 @@ const (
 
 func executarComando(args []string) error {
 	if len(args) == 0 {
-		return errors.New("uso: reipair-servico executar | configurar | instalar-servico | desinstalar-servico | iniciar | parar | status | remover-acesso")
+		return errors.New("uso: reipair-servico executar-ajudante | instalar-ajudante | vincular-ajudante | desinstalar-ajudante | iniciar-ajudante | parar-ajudante | executar | configurar | instalar-servico | desinstalar-servico | iniciar | parar | status | remover-acesso")
 	}
 	cmd, resto := args[0], args[1:]
 	switch cmd {
@@ -42,6 +42,14 @@ func executarComando(args []string) error {
 		return cmdConfigurar(resto)
 	case "instalar-servico":
 		return cmdInstalarServico(resto)
+	case "executar-ajudante":
+		return cmdExecutarAjudante()
+	case "instalar-ajudante":
+		return cmdInstalarAjudante()
+	case "vincular-ajudante":
+		return cmdVincularAjudante(resto)
+	case "desinstalar-ajudante", "iniciar-ajudante", "parar-ajudante":
+		return cmdControleAjudante(cmd)
 	case "desinstalar-servico", "iniciar", "parar":
 		return cmdControle(cmd)
 	case "status":

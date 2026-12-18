@@ -127,6 +127,7 @@ func (s *Sessao) confirmarCodigo(enviar func(string)) {
 		return
 	}
 	s.retido.Store(false)
+	s.aoLiberarVideo()
 	s.forcarChave.Store(true)
 	lib, _ := json.Marshal(protocolo.Mensagem{V: protocolo.Versao, T: protocolo.Liberado})
 	enviar(string(lib))

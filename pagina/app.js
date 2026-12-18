@@ -10,7 +10,7 @@ const { normalizarNoVideo, codigoSalaValido, codigoDaUrl, interpretar, envelope,
 const STUN = [{ urls: "stun:stun.l.google.com:19302" }];
 const $ = (id) => document.getElementById(id);
 const el = { sala: $("sala"), conectar: $("conectar"), desconectar: $("desconectar"), estado: $("estado"),
-  video: $("video"), tela: $("tela"), enviar: $("enviarEntrada") };
+  video: $("video"), tela: $("tela"), enviar: $("enviarEntrada"), telaSegura: $("telaSegura") };
 
 let sidAtual = "", modoTicket = false, impTecnico = null, impAgente = null, compromissoAtual = null, liberado = false, certAtual = null;
 let ws = null, pc = null, canal = null, timerStats = null, timerPing = null;
@@ -22,6 +22,18 @@ const metricas = { kbps: null, fps: null, rttIce: null, rttCanal: null, perda: n
 window.__e0 = { metricas, estado: () => el.estado.textContent };
 
 function mostrarEstado(t) { el.estado.textContent = t; }
+// Tela segura do Windows (programa 0.6.0): UAC, "Seguranca do Windows" (Windows Hello/senha salva), Ctrl+Alt+Del e bloqueio.
+const TEXTO_TELA_SEGURA = {
+  seguro_ajudante: "Janela de seguranca do Windows aberta: o ajudante do servico esta mostrando e controlando esta tela.",
+  seguro_sem_acesso: "Janela de seguranca do Windows aberta no computador (permissao de administrador, senha salva ou bloqueio). Sem o ajudante do servico o video fica parado ate alguem resolver la.",
+  seguro_bloqueado: "O computador esta BLOQUEADO (Win+L). Seu mouse e teclado ficam pausados ate o dono desbloquear; o video continua.",
+  captura_falhando: "A captura da tela esta falhando agora (janela protegida ou troca de tela). O video volta sozinho.",
+};
+function mostrarTelaSegura(est) {
+  const t = TEXTO_TELA_SEGURA[est] || "";
+  el.telaSegura.textContent = t;
+  el.telaSegura.hidden = t === "";
+}
 
 // --- Conexao ---
 function enviarWS(obj) {
@@ -102,6 +114,7 @@ async function iniciarOferta() {
     const m = interpretar(ev.data);
     if (!m) return;
     if (m.t === "pong") { rttCanal = performance.now() - m.ts; metricas.rttCanal = rttCanal; }
+    else if (m.t === "tela_segura") mostrarTelaSegura(m.est);
     else if (modoTicket && m.t === "sas") tratarNonce(m.n);
     else if (modoTicket && m.t === "liberado" && $("verificacao").hidden === false) { liberado = true; mostrarEstado("conectado: liberado pelo cliente"); }
   };

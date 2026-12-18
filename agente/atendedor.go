@@ -46,6 +46,9 @@ type Atendedor struct {
 	PerguntarPermitir func(loja string) bool
 	// AoAceitar roda depois de o servidor confirmar o aceite (loja e tecnico ja conferidos): alimenta a lista "Lojas que ja acessaram este computador".
 	AoAceitar func(p servidor.Pedido)
+	// AntesDeIniciar recebe o pedido ja conferido (assinatura, validade, nonce) logo antes de a sessao comecar: o programa o entrega ao ajudante da tela segura,
+	// que o reconfere sozinho. Nulo = sem ajudante.
+	AntesDeIniciar func(p servidor.Pedido)
 	Agora     func() time.Time
 
 	ocupado atomic.Bool // uma janela ou sessao por vez
@@ -157,6 +160,9 @@ func (a *Atendedor) Tratar(ctx context.Context, p servidor.Pedido) {
 		a.AoAceitar(p)
 	}
 	controle := r.Perfil.Controle && p.PerfilControle()
+	if a.AntesDeIniciar != nil {
+		a.AntesDeIniciar(p)
+	}
 	if semSup {
 		a.IniciarSemSup(p.Sessao, r.Ticket, controle, p.Loja)
 		return

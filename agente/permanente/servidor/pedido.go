@@ -77,6 +77,13 @@ func (p Pedido) Mensagem() ([]byte, error) {
 
 // Verificar confere assinatura (com a chave publica fixa do kid), validade e que o pedido e para ESTE computador.
 func (p Pedido) Verificar(publicas map[string]string, meuComputador string, agora time.Time) error {
+	return p.VerificarComFolga(publicas, meuComputador, agora, 0)
+}
+
+// VerificarComFolga e Verificar com uma folga APOS o vencimento. So o ajudante da tela segura a usa: ele recebe o pedido depois que o dono aceitou e confirmou o
+// codigo (minutos depois de assinado); a folga cobre esse tempo. A assinatura, o computador e o limite de 90 s de validade assinada continuam valendo; o nonce
+// de uso unico fica por conta de quem chama.
+func (p Pedido) VerificarComFolga(publicas map[string]string, meuComputador string, agora time.Time, folga time.Duration) error {
 	pubTxt, ok := publicas[p.Kid]
 	if !ok {
 		return errors.New("chave do servidor desconhecida")
@@ -100,7 +107,7 @@ func (p Pedido) Verificar(publicas map[string]string, meuComputador string, agor
 		return errors.New("pedido de outro computador")
 	}
 	t := agora.Unix()
-	if t >= p.Expira || p.Emitido-t > int64(Tolerancia/time.Second) || p.Expira-p.Emitido > int64(ValidadeMax/time.Second) {
+	if t >= p.Expira+int64(folga/time.Second) || p.Emitido-t > int64(Tolerancia/time.Second) || p.Expira-p.Emitido > int64(ValidadeMax/time.Second) {
 		return errors.New("pedido vencido")
 	}
 	return nil

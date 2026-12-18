@@ -29,6 +29,11 @@ type ambiente struct {
 	faixaSem func(loja string, encerrar func()) (fechar func())
 	// limites devolve o retangulo atual do monitor capturado.
 	limites func() (image.Rectangle, error)
+	// seguidor acompanha a area de trabalho de entrada (tela segura: UAC, Seguranca do Windows, Ctrl+Alt+Del, bloqueio). Nulo = comportamento antigo (testes).
+	seguidor *seguidorDesktop
+	// aoLiberar roda UMA vez quando video e entrada deixam de ser retidos (o dono confirmou o codigo, ou a senha do acesso sem supervisao foi aceita; ou a sessao
+	// nao tem verificacao). So a partir dai o programa conecta ao ajudante da tela segura (A3): antes disso o pedido assinado nao sai do programa.
+	aoLiberar func()
 	// geometria monta a geometria de entrada para o monitor.
 	geometria func(monitor image.Rectangle) entrada.Geometria
 }

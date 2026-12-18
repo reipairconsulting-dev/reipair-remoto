@@ -5,6 +5,7 @@ import (
 	"errors"
 	"image"
 	"log"
+	"time"
 
 	"github.com/kbinani/screenshot"
 )
@@ -16,6 +17,19 @@ var errSemQuadro = errors.New("sem quadro ainda")
 // driver resetado, monitor desligado). Quem captura deve fechar tudo, esperar,
 // reler os limites do monitor e recriar capturador e codificador.
 var errRecriarCaptura = errors.New("recriar a captura")
+
+// errTrocouDesktop: a area de trabalho de entrada mudou (UAC abriu ou fechou, bloqueio, Ctrl+Alt+Del). A rodada acaba e o supervisor recomeca NA HORA
+// (sem a espera crescente dos outros erros) com a fonte certa: captura local ou ajudante do servico.
+var errTrocouDesktop = errors.New("a area de trabalho de entrada mudou")
+
+// capturaParada e o "capturador" da tela segura sem ajudante: nao ha o que capturar; espera o tempo pedido e diz "sem quadro" (nao martela BitBlt/DXGI).
+type capturaParada struct{}
+
+func (capturaParada) Capturar(espera int) ([]byte, int, bool, bool, error) {
+	time.Sleep(time.Duration(min(max(espera, 10), 100)) * time.Millisecond)
+	return nil, 0, false, false, errSemQuadro
+}
+func (capturaParada) Fechar() {}
 
 // Capturador entrega os pixels do monitor. O slice devolvido so vale ate a
 // proxima chamada. espera e o tempo maximo (ms) para aguardar um quadro novo;

@@ -60,80 +60,11 @@ func abrirCanalAjudanteCom(nome string, exigirSystem bool) (io.ReadWriteCloser, 
 	return nil, fmt.Errorf("ajudante do servico nao encontrado: %w", err)
 }
 
-// conferirServidorAjudante confere quem esta do outro lado do pipe antes de o programa mandar o pedido assinado.
-func conferirServidorAjudante(h windows.Handle, exigirSystem bool) error {
-	var pid uint32
-	if err := windows.GetNamedPipeServerProcessId(h, &pid); err != nil {
-		return fmt.Errorf("GetNamedPipeServerProcessId: %w", err)
-	}
-	minha, err := sessaoDoProcesso(windows.GetCurrentProcessId())
-	if err != nil {
-		return err
-	}
-	if s, err := sessaoDoProcesso(pid); err != nil || s != minha {
-		return fmt.Errorf("servidor %d em outra sessao", pid)
-	}
-	meuExe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	if exe, err := caminhoDoProcesso(pid); err != nil || !strings.EqualFold(filepath.Clean(exe), filepath.Clean(meuExe)) {
-		return fmt.Errorf("servidor %d nao e o programa instalado", pid)
-	}
-	if !exigirSystem {
-		return nil
-	}
-	sd, err := windows.GetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.OWNER_SECURITY_INFORMATION)
-	if err != nil {
-		return fmt.Errorf("ler o dono do pipe: %w", err)
-	}
-	dono, _, err := sd.Owner()
-	if err != nil || dono == nil || dono.String() != sidSystemTexto {
-		return errors.New("o dono do pipe nao e SYSTEM")
-	}
-	// Melhor esforco: o token do processo servidor so e legivel para quem tem direito; se for legivel, TEM de ser SYSTEM.
-	if ph, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid); err == nil {
-		defer windows.CloseHandle(ph)
-		var t windows.Token
-		if err := windows.OpenProcessToken(ph, windows.TOKEN_QUERY, &t); err == nil {
-			defer t.Close()
-			if u, err := t.GetTokenUser(); err != nil || u.User.Sid.String() != sidSystemTexto {
-				return errors.New("o processo servidor nao roda como SYSTEM")
-			}
-		}
-	}
-	return nil
-}
-
-const sidSystemTexto = "S-1-5-18"
-
 // ---- lado do AJUDANTE ----
 
 func ehSystem() bool {
 	u, err := windows.GetCurrentProcessToken().GetTokenUser()
 	return err == nil && u.User.Sid.String() == "S-1-5-18"
-}
-
-func sessaoDoProcesso(pid uint32) (uint32, error) {
-	var s uint32
-	if err := windows.ProcessIdToSessionId(pid, &s); err != nil {
-		return 0, err
-	}
-	return s, nil
-}
-
-func caminhoDoProcesso(pid uint32) (string, error) {
-	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
-	if err != nil {
-		return "", err
-	}
-	defer windows.CloseHandle(h)
-	buf := make([]uint16, 1024)
-	n := uint32(len(buf))
-	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &n); err != nil {
-		return "", err
-	}
-	return windows.UTF16ToString(buf[:n]), nil
 }
 
 // sidDoUsuarioDaSessao devolve o SID do usuario logado na sessao dada (o ajudante e SYSTEM e tem SeTcbPrivilege).
@@ -153,13 +84,20 @@ func sidDoUsuarioDaSessao(sessao uint32) (string, error) {
 // conferirCliente: so aceita quem roda na MINHA sessao e e o MESMO executavel que o meu (o ReiPairRemoto.exe instalado, protegido por ACL).
 func conferirCliente(minhaSessao uint32, meuExe string) func(pid uint32) error {
 	return func(pid uint32) error {
+		// Aqui o ajudante e SYSTEM e consegue consultar o processo do usuario; se falhar, o erro real do Windows vai na mensagem.
 		s, err := sessaoDoProcesso(pid)
-		if err != nil || s != minhaSessao {
-			return fmt.Errorf("cliente %d em outra sessao: recusado", pid)
+		if err != nil {
+			return fmt.Errorf("sessao do cliente %d: %w: recusado", pid, err)
+		}
+		if s != minhaSessao {
+			return fmt.Errorf("cliente %d na sessao %d, a minha e %d: recusado", pid, s, minhaSessao)
 		}
 		exe, err := caminhoDoProcesso(pid)
-		if err != nil || !strings.EqualFold(filepath.Clean(exe), filepath.Clean(meuExe)) {
-			return fmt.Errorf("cliente %d nao e o programa instalado: recusado", pid)
+		if err != nil {
+			return fmt.Errorf("caminho do cliente %d: %w: recusado", pid, err)
+		}
+		if !strings.EqualFold(filepath.Clean(exe), filepath.Clean(meuExe)) {
+			return fmt.Errorf("cliente %d nao e o programa instalado (%s): recusado", pid, exe)
 		}
 		return nil
 	}

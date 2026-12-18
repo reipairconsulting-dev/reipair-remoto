@@ -23,6 +23,8 @@ const (
 	TErro      byte = 21 // carga: texto curto (motivo, sem segredo)
 	TQuadro    byte = 22 // carga: CabecalhoQuadro (16 bytes) + pixels BGRA
 	TSemQuadro byte = 23 // carga vazia ou 1 byte de flags: nada novo (tela igual ou sem imagem ainda)
+	// TAviso e espontaneo (nao responde a pedido): 1 byte com o motivo (Aviso*). So e enviado se o programa pediu no Ola (Ola.Avisos); programa antigo nunca recebe.
+	TAviso byte = 24
 )
 
 // Limites.
@@ -42,6 +44,13 @@ const (
 	FlagInjecaoPausada byte = 1 // com_aceite e a sessao esta BLOQUEADA (Win+L): o ajudante NAO injeta; o programa avisa o tecnico
 )
 
+// Motivos de TAviso.
+const (
+	// AvisoJanelaNaoElevada: o ajudante descartou uma injecao na area comum porque a janela em primeiro plano nao e de administrador da sessao do console
+	// (ex.: janela de outro usuario, integridade media). O SendInput local do programa serve para ela: o programa volta a injetar localmente por um tempo.
+	AvisoJanelaNaoElevada byte = 1
+)
+
 // Operacoes de TInjetar.
 const (
 	OpMover byte = 1 // int32 ax, int32 ay (0..65535 sobre a area virtual)
@@ -57,7 +66,7 @@ var (
 
 func limiteDoTipo(t byte) (int, bool) {
 	switch t {
-	case TOla, TCapturar, TInjetar, TSAS, TOlaOk, TErro, TSemQuadro:
+	case TOla, TCapturar, TInjetar, TSAS, TOlaOk, TErro, TSemQuadro, TAviso:
 		return MaxCargaControle, true
 	case TQuadro:
 		return MaxCargaQuadro, true
@@ -90,7 +99,7 @@ func LerDoPrograma(r io.Reader) (byte, []byte, error) {
 
 // LerDoAjudante e o Ler do lado do PROGRAMA: so aceita os tipos que o ajudante pode mandar (20 a 23).
 func LerDoAjudante(r io.Reader) (byte, []byte, error) {
-	return lerSe(r, func(t byte) bool { return t >= TOlaOk && t <= TSemQuadro })
+	return lerSe(r, func(t byte) bool { return t >= TOlaOk && t <= TAviso })
 }
 
 // Ler le um quadro. Tipo desconhecido ou tamanho acima do limite do tipo e erro (o chamador derruba a conexao).

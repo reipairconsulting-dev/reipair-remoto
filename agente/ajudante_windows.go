@@ -143,7 +143,23 @@ func (h *hwWindows) SessaoBloqueada() bool {
 
 func (h *hwWindows) Desktop() ajudante.Desktop { return observarDesktopEntrada() }
 func (h *hwWindows) Nome() string              { return h.anexo.Nome() }
-func (h *hwWindows) Anexar() error             { return h.anexo.Anexar() }
+func (h *hwWindows) SessaoConsole() uint32     { return h.sessao }
+func (h *hwWindows) AnexarPadrao() error       { return h.anexo.AnexarPadrao() }
+
+// JanelaPadrao anexa a thread ao desktop comum e le o dono da janela em primeiro plano DA AREA ANEXADA, devolvendo tambem o nome dela. Se a area anexada
+// nao for a comum, devolve Janela{} (a leitura de janela so vale para a area em que a thread esta). Acesso negado NAO conta como elevado aqui: o ajudante
+// e SYSTEM e sem leitura nao injeta.
+func (h *hwWindows) JanelaPadrao() (ajudante.Janela, string) {
+	if err := h.anexo.AnexarPadrao(); err != nil {
+		return ajudante.Janela{}, ""
+	}
+	nome := h.anexo.Anexado()
+	if !strings.EqualFold(nome, "default") {
+		return ajudante.Janela{}, nome
+	}
+	return janelaPrimeiroPlano(false), nome
+}
+func (h *hwWindows) Anexar() error { return h.anexo.Anexar() }
 func (h *hwWindows) NovaCaptura(b image.Rectangle) (Capturador, error) {
 	return novaCaptura("dxgi", b, -1) // DXGI; cai sozinho para GDI (BitBlt) se a duplicacao falhar
 }

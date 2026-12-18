@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -84,14 +85,20 @@ type anexadorDesktop struct {
 	nome string
 }
 
-func (a *anexadorDesktop) Anexar() error {
+func (a *anexadorDesktop) Anexar() error { return a.anexar(false) }
+
+// AnexarPadrao prende a thread ao desktop COMUM, so para o ajudante injetar em janela de administrador (decisao tomada por quem chama, com
+// ajudante.InjecaoPermitida). Continua recusando qualquer outra area fora da lista fechada.
+func (a *anexadorDesktop) AnexarPadrao() error { return a.anexar(true) }
+
+func (a *anexadorDesktop) anexar(padrao bool) error {
 	h, err := abrirDesktopEntrada(genericAll)
 	if err != nil {
 		return errors.New("OpenInputDesktop: " + err.Error())
 	}
 	nome, errNome := nomeDoDesktop(h)
 	// O ajudante e SYSTEM: so se prende a area SEGURA (Winlogon) ou ao protetor de tela. Na area comum ("Default") ele NAO anexa, nao captura e nao injeta.
-	if errNome != nil || !desktopPermitidoAoAjudante(nome) {
+	if errNome != nil || !(desktopPermitidoAoAjudante(nome) || (padrao && strings.EqualFold(nome, "default"))) {
 		pCloseDesktop.Call(h)
 		return errors.New("desktop de entrada nao e a tela segura: o ajudante nao anexa ao desktop comum")
 	}
@@ -114,6 +121,10 @@ func (a *anexadorDesktop) Anexar() error {
 func desktopPermitidoAoAjudante(nome string) bool {
 	return ajudante.PermitidoAoAjudante(nome)
 }
+
+// Anexado devolve o nome da area a que ESTA thread esta efetivamente presa (vazio se nunca anexou). Diferente de Nome, que le a area de entrada viva (pode
+// ja ter mudado): a conferencia de uma janela lida depois de anexar tem de usar este.
+func (a *anexadorDesktop) Anexado() string { return a.nome }
 
 func (a *anexadorDesktop) Nome() string {
 	n, _ := lerDesktopEntrada()

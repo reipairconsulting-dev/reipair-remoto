@@ -26,6 +26,8 @@ const FolgaPosAceite = 3 * time.Minute
 // JSON trouxer um campo "computador", ele e ignorado.
 type Ola struct {
 	Pedido servidor.Pedido `json:"pedido"`
+	// Avisos: o programa entende TAviso (mensagem espontanea do ajudante). Ajudante antigo ignora o campo; programa antigo nao o envia e nunca recebe TAviso.
+	Avisos bool `json:"avisos,omitempty"`
 }
 
 // Autorizacao e o resultado de uma conferencia bem-sucedida.
@@ -34,6 +36,7 @@ type Autorizacao struct {
 	Controle bool // so e verdade se o PEDIDO ASSINADO pede controle (nao se o programa disser)
 	SemSup   bool // o pedido assinado e de acesso sem supervisao (loja ja autorizada pelo dono); em com_aceite a injecao pausa no bloqueio (Win+L)
 	Expira   time.Time
+	Avisos   bool // o programa aceita TAviso
 }
 
 // Autorizador confere o Ola. Guarda nonces usados em memoria: o mesmo pedido assinado nao abre duas conexoes.
@@ -88,5 +91,5 @@ func (a *Autorizador) Conferir(carga []byte, computador string) (Autorizacao, er
 		return Autorizacao{}, ErrRepetido
 	}
 	a.vistos[o.Pedido.Nonce] = o.Pedido.Expira + int64(FolgaPosAceite/time.Second) // lembra o nonce ate o pedido nao poder mais passar na conferencia
-	return Autorizacao{Sessao: o.Pedido.Sessao, Controle: o.Pedido.PerfilControle(), SemSup: o.Pedido.Modo == "sem_supervisao", Expira: agora.Add(DuracaoMaxima)}, nil
+	return Autorizacao{Sessao: o.Pedido.Sessao, Controle: o.Pedido.PerfilControle(), SemSup: o.Pedido.Modo == "sem_supervisao", Expira: agora.Add(DuracaoMaxima), Avisos: o.Avisos}, nil
 }

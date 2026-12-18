@@ -24,12 +24,27 @@ var errAjudanteIndisponivel = errors.New("ajudante da tela segura indisponivel")
 
 // clienteAjudante e a conexao autorizada com o ajudante. Escritas serializadas por wmu; leituras so pelo laco de captura (uma por vez).
 type clienteAjudante struct {
-	rw       io.ReadWriteCloser
-	wmu      sync.Mutex
-	ok       atomic.Bool
-	pausada  atomic.Bool // o ajudante diz que a injecao esta pausada (sessao bloqueada em sessao com aceite do dono)
-	fim      sync.Once
+	rw      io.ReadWriteCloser
+	wmu     sync.Mutex
+	ok      atomic.Bool
+	pausada atomic.Bool // o ajudante diz que a injecao esta pausada (sessao bloqueada em sessao com aceite do dono)
+	fim     sync.Once
+	// Respostas do ajudante a pedidos (TQuadro, TSemQuadro, TErro) chegam por resp: um unico leitor (leitor) separa os TAviso espontaneos, que podem chegar
+	// a qualquer hora (inclusive quando a captura local esta ativa e ninguem pede quadros). Nulos = conexao montada sem leitor (so em testes).
+	resp    chan quadroAju
+	fechado chan struct{}
+	// recusouAte (UnixNano): o ajudante avisou que a janela em primeiro plano nao e dele (nao elevada); ate la a entrada volta ao SendInput local.
+	recusouAte atomic.Int64
+	avisos     atomic.Int32 // quantos TAviso chegaram (diagnostico e testes)
 }
+
+type quadroAju struct {
+	tipo  byte
+	carga []byte
+}
+
+// duracaoRecusaAjudante e quanto tempo o programa volta ao SendInput local depois de um TAviso de janela nao elevada (variavel so para os testes).
+var duracaoRecusaAjudante = 2 * time.Second
 
 // prazoOlaOk e quanto o programa espera pela resposta do ajudante ao pedido (variavel so para os testes).
 var prazoOlaOk = 5 * time.Second
@@ -42,7 +57,7 @@ func conectarAjudante(abrir func() (io.ReadWriteCloser, error), ped servidor.Ped
 		return nil, err
 	}
 	c := &clienteAjudante{rw: rw}
-	carga, err := json.Marshal(ajudante.Ola{Pedido: ped})
+	carga, err := json.Marshal(ajudante.Ola{Pedido: ped, Avisos: true})
 	if err == nil {
 		err = ajudante.Escrever(rw, ajudante.TOla, carga)
 	}
@@ -65,8 +80,52 @@ func conectarAjudante(abrir func() (io.ReadWriteCloser, error), ped servidor.Ped
 		rw.Close()
 		return nil, fmt.Errorf("ajudante recusou: %s", string(resp))
 	}
+	c.resp = make(chan quadroAju, 4)
+	c.fechado = make(chan struct{})
 	c.ok.Store(true)
+	go c.leitor()
 	return c, nil
+}
+
+// leitor e o UNICO leitor da conexao depois do OlaOk: avisos viram estado; o resto e entregue a quem espera a resposta (proxima). Erro de leitura derruba a conexao.
+func (c *clienteAjudante) leitor() {
+	for {
+		tipo, carga, err := ajudante.LerDoAjudante(c.rw)
+		if err != nil {
+			c.Fechar()
+			return
+		}
+		if tipo == ajudante.TAviso {
+			c.avisos.Add(1)
+			if len(carga) > 0 && carga[0] == ajudante.AvisoJanelaNaoElevada {
+				c.recusouAte.Store(time.Now().Add(duracaoRecusaAjudante).UnixNano())
+			}
+			continue // aviso desconhecido: ignorado
+		}
+		select {
+		case c.resp <- quadroAju{tipo, carga}:
+		case <-c.fechado:
+			return
+		}
+	}
+}
+
+// proxima espera a resposta do ajudante a um pedido.
+func (c *clienteAjudante) proxima() (byte, []byte, error) {
+	if c.resp == nil { // conexao sem leitor (testes antigos): leitura direta
+		return ajudante.LerDoAjudante(c.rw)
+	}
+	select {
+	case q := <-c.resp:
+		return q.tipo, q.carga, nil
+	case <-c.fechado:
+		return 0, nil, errAjudanteIndisponivel
+	}
+}
+
+// Recusando diz se o ajudante avisou ha pouco que nao atende a janela em primeiro plano (a entrada deve ir ao SendInput local).
+func (c *clienteAjudante) Recusando() bool {
+	return c != nil && time.Now().UnixNano() < c.recusouAte.Load()
 }
 
 func (c *clienteAjudante) Vivo() bool { return c != nil && c.ok.Load() }
@@ -81,6 +140,9 @@ func (c *clienteAjudante) Fechar() {
 	}
 	c.fim.Do(func() {
 		c.ok.Store(false)
+		if c.fechado != nil {
+			close(c.fechado)
+		}
 		_ = c.rw.Close()
 	})
 }
@@ -124,7 +186,7 @@ func (a *capturaAjudante) Capturar(espera int) ([]byte, int, bool, bool, error) 
 	if err := a.c.escrever(ajudante.TCapturar, pq.Bytes()); err != nil {
 		return nil, 0, false, false, fmt.Errorf("%w: %v", errRecriarCaptura, err)
 	}
-	tipo, carga, err := ajudante.LerDoAjudante(a.c.rw)
+	tipo, carga, err := a.c.proxima()
 	if err != nil {
 		a.c.Fechar()
 		return nil, 0, false, false, fmt.Errorf("%w: ajudante caiu: %v", errRecriarCaptura, err)
@@ -174,6 +236,9 @@ func novoInjetorRoteado(local entrada.Injetor, seg *seguidorDesktop) *injetorRot
 }
 
 // destino so devolve o ajudante com o despachante LIBERADO (o dono ja respondeu Sim ao controle, ou a senha foi aceita): ate la nenhuma entrada vai a ele.
+//
+// Alem da tela segura, a entrada tambem vai ao ajudante quando o desktop e o comum E a janela em primeiro plano e de um processo de integridade maior que a
+// do programa (UIPI: o SendInput local nao a alcanca). Quem autoriza de verdade e o ajudante, que refaz a conferencia (regra A2 mudada: ver ajudante/elevacao.go).
 func (r *injetorRoteado) destino() *clienteAjudante {
 	if !r.seg.entradaLiberada.Load() {
 		return nil
@@ -181,7 +246,7 @@ func (r *injetorRoteado) destino() *clienteAjudante {
 	if c := r.seg.clienteAtivo(); c.Vivo() {
 		return c
 	}
-	return nil
+	return r.seg.clienteParaJanelaElevada()
 }
 
 func (r *injetorRoteado) MoverAbsoluto(ax, ay int32) {
@@ -208,6 +273,18 @@ func (r *injetorRoteado) BotaoMouse(b int, baixo bool) {
 		return
 	}
 	r.local.BotaoMouse(b, baixo)
+	if !baixo {
+		r.soltarTambemNoAjudante(ajudante.Injecao{Op: ajudante.OpBotao, Botao: b, Baixo: false})
+	}
+}
+
+// soltarTambemNoAjudante: o "apertar" foi LOCAL, mas se agora a janela em primeiro plano e elevada (ex.: Alt+Tab para o PowerShell elevado com o Alt apertado),
+// o SendInput local nao a alcanca e o Alt ficaria preso nela. O "soltar" tambem vai ao ajudante (consulta SEM cache; so com entrada liberada, fonte local e
+// ajudante vivo). O ajudante confere a janela de novo e descarta o que nao for dele; um soltar a mais e inofensivo.
+func (r *injetorRoteado) soltarTambemNoAjudante(i ajudante.Injecao) {
+	if c := r.seg.clienteElevadoSemCache(); c != nil {
+		c.injetar(i)
+	}
 }
 
 func (r *injetorRoteado) Rolar(horizontal bool, delta int32) {
@@ -238,6 +315,9 @@ func (r *injetorRoteado) Tecla(t protocolo.Tecla, baixo bool) {
 		return
 	}
 	r.local.Tecla(t, baixo)
+	if !baixo {
+		r.soltarTambemNoAjudante(ajudante.Injecao{Op: ajudante.OpTecla, Scan: t.Scan, Estendida: t.Estendida, Baixo: false})
+	}
 }
 
 var _ entrada.Injetor = (*injetorRoteado)(nil)
@@ -249,8 +329,15 @@ type seguidorDesktop struct {
 	// entradaLiberada: o despachante da sessao foi ligado. Antes disso nada da entrada vai ao ajudante.
 	entradaLiberada atomic.Bool
 	encerrado       atomic.Bool // a sessao acabou: conexao nova com o ajudante e fechada na hora (sem conexao orfa)
-	aviso    func(est string) // manda "tela_segura" ao tecnico (protegido por mu); nulo = ninguem a avisar
-	log      func(string, ...any)
+	// elevada diz se a janela em primeiro plano e de integridade maior que a do programa (Windows: janelaElevadaParaOPrograma). Nulo = nunca.
+	elevada func() bool
+	agora   func() time.Time
+	muElev  sync.Mutex
+	elevAte time.Time // o valor em cache vale ate aqui
+	elevVal bool
+	usaAju  bool             // ultimo roteamento logado: true = ajudante por janela de administrador
+	aviso   func(est string) // manda "tela_segura" ao tecnico (protegido por mu); nulo = ninguem a avisar
+	log     func(string, ...any)
 
 	mu        sync.Mutex
 	m         ajudante.Maquina
@@ -260,7 +347,7 @@ type seguidorDesktop struct {
 }
 
 func novoSeguidor(observar func() ajudante.Desktop, aviso func(string)) *seguidorDesktop {
-	return &seguidorDesktop{observar: observar, aviso: aviso, log: log.Printf}
+	return &seguidorDesktop{observar: observar, aviso: aviso, log: log.Printf, agora: time.Now}
 }
 
 // DefinirAviso troca o destino dos avisos ao tecnico (a sessao liga quando o DataChannel abre).
@@ -304,6 +391,62 @@ func (s *seguidorDesktop) clienteAtivo() *clienteAjudante {
 		return nil
 	}
 	return s.conexao.Load()
+}
+
+// validadeElevada e o tempo em que a resposta "a janela em primeiro plano e elevada?" fica em cache (barato: a entrada chega dezenas de vezes por segundo).
+var validadeElevada = 200 * time.Millisecond
+
+// clienteParaJanelaElevada devolve a conexao do ajudante quando a area e a comum (fonte local), ha ajudante vivo e a janela em primeiro plano e de
+// integridade maior que a do programa. Registra UMA vez a cada troca de rota.
+func (s *seguidorDesktop) clienteParaJanelaElevada() *clienteAjudante {
+	if s == nil || s.elevada == nil || ajudante.Fonte(s.fonteAtiv.Load()) != ajudante.FonteLocal {
+		return nil
+	}
+	c := s.conexao.Load()
+	if !c.Vivo() {
+		return nil
+	}
+	if c.Recusando() { // o ajudante avisou que a janela nao e dele (ex.: de outro usuario): SendInput local por um tempo
+		return nil
+	}
+	s.muElev.Lock()
+	agora := time.Now
+	if s.agora != nil {
+		agora = s.agora
+	}
+	if t := agora(); !t.Before(s.elevAte) {
+		s.elevVal = s.elevada()
+		s.elevAte = t.Add(validadeElevada)
+	}
+	elev := s.elevVal
+	if elev != s.usaAju {
+		s.usaAju = elev
+		if s.log != nil {
+			if elev {
+				s.log("entrada: janela de administrador em primeiro plano, usando o ajudante")
+			} else {
+				s.log("entrada: de volta ao SendInput local")
+			}
+		}
+	}
+	s.muElev.Unlock()
+	if elev {
+		return c
+	}
+	return nil
+}
+
+// clienteElevadoSemCache e como clienteParaJanelaElevada, mas consulta a janela AGORA (sem o cache de 200 ms) e exige a entrada liberada. Usado so para o
+// "soltar" de teclas/botoes apertados localmente.
+func (s *seguidorDesktop) clienteElevadoSemCache() *clienteAjudante {
+	if s == nil || s.elevada == nil || !s.entradaLiberada.Load() || ajudante.Fonte(s.fonteAtiv.Load()) != ajudante.FonteLocal {
+		return nil
+	}
+	c := s.conexao.Load()
+	if !c.Vivo() || c.Recusando() || !s.elevada() {
+		return nil
+	}
+	return c
 }
 
 // Passo faz uma observacao e devolve a decisao; avisa o tecnico quando o estado muda.

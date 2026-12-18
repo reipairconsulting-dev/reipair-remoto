@@ -116,6 +116,18 @@ REVISAO OPUS DA 0.6.0 (A1 a A9, A3 so a parte local) - O QUE MUDOU:
       CORRECAO (R3): a regra do ajudante agora e uma LISTA FECHADA (ajudante.PermitidoAoAjudante): so "Winlogon" e "Screen-saver" (sem diferenciar
       maiusculas); qualquer outro nome (vazio, "Default", area criada por outro programa) e recusado. Classificar (aviso de tela segura no programa do
       usuario) nao mudou: nome desconhecido continua contando como seguro ali, so para mostrar o aviso (lado conservador).
+  A2b (0.6.1, MUDANCA DA REGRA A2) O ajudante tambem injeta (so injeta, nunca captura) na area "Default" quando ELE verifica, a cada injecao (cache de
+      200 ms), que a janela em primeiro plano e de processo da MESMA sessao do console, de integridade ALTA ou maior (elevado) e que nao e de sessao 0
+      (ajudante.InjecaoPermitida / JanelaElevadaDoConsole). Motivo: UIPI. O SendInput do programa (integridade media) nao chega a janela elevada que o UAC
+      acabou de abrir; o tecnico via a janela e nao conseguia clicar nem digitar. E o mesmo papel do servico do AnyDesk; o tecnico ja tem controle
+      autorizado pelo dono; o ajudante nao confia no programa para decidir (o programa so escolhe o destino; quem autoriza e o ajudante). O programa manda
+      a entrada ao ajudante tambem quando a janela em primeiro plano tem integridade maior que a dele (acesso negado ao ler conta como elevado). Teclas e
+      botoes seguem o destino do "apertar" ate o "soltar", e o ajudante sempre aceita o soltar do que ele mesmo apertou. Fora disso (janela comum,
+      outra sessao, sessao 0, nao identificada, area desconhecida) descarta como antes.
+      Limites: clicar numa janela elevada que NAO esta em primeiro plano nao funciona (use Alt+Tab ou clique na barra de tarefas para traze-la);
+      janela de outro usuario (acesso negado) volta ao SendInput local por ~2 s depois de um aviso do ajudante (TAviso, no maximo 1 a cada 500 ms).
+      Com a A2b o tecnico tambem dirige o Gerenciador de Tarefas e o UAC sem tela segura, como no AnyDesk. Ao sair, o ajudante solta teclas e botoes
+      que ele apertou.
   A3  (local) O programa so conecta ao ajudante depois de retido=false (codigo confirmado pelo dono ou senha aceita; ambiente.aoLiberar) e
       so manda entrada com o despachante liberado (seguidor.LiberarEntrada). A conexao do ajudante vale no maximo 2 h (era 12 h). Como o
       pedido assinado vale 60 s no servidor e o dono pode levar ate 2 min para confirmar, o ajudante aceita o pedido ate 3 min DEPOIS do
@@ -203,7 +215,13 @@ ROTEIRO DE TESTE MANUAL 0.6.0 (use uma VM ou um PC que NAO esteja em uso; conta 
     abra uma sessao: o ajudante recusa ("nao autorizado"; ajudante.log: "vinculo do ajudante ausente") e o tecnico ve "seguro_sem_acesso".
     Rode vincular-ajudante de novo para voltar (com o arquivo apagado nao ha vinculo, entao nao precisa de --trocar). Com um ajudante.json editado a mao por usuario comum: nao e possivel (acesso negado); se o
     arquivo ficar com dono ou ACL frouxos o ajudante o recusa.
-    (e) Area comum: com a sessao conectada e o UAC FECHADO, ajudante.log nao deve registrar captura nem injecao (so a tela segura).
+    (e) Area comum: com a sessao conectada e o UAC FECHADO e SO janelas comuns em primeiro plano, ajudante.log nao deve registrar captura nem injecao.
+    (e1) Janela de administrador (0.6.1, UIPI): depois de aprovar o UAC, o tecnico deve conseguir DIGITAR e CLICAR na janela de administrador aberta
+    (ex.: "Administrador: Windows PowerShell"). remoto.log: "entrada: janela de administrador em primeiro plano, usando o ajudante"; ajudante.log:
+    "injetando na area comum porque a janela em primeiro plano e de administrador". Clicar numa janela comum (ex.: Bloco de Notas, area de trabalho)
+    deve funcionar e, ao terminar o clique, remoto.log mostra "entrada: de volta ao SendInput local". NEGATIVO: com uma janela COMUM em primeiro
+    plano o programa usa o SendInput local e, se uma entrada chegar ao ajudante mesmo assim, ele a descarta (nada no ajudante.log alem da primeira
+    linha de injecao em administrador). A captura continua so da tela segura.
     (e2) Desktop proprio (R3): como usuario comum, criar outra area de trabalho nomeada (ex.: um programa de teste que chame CreateDesktop("Teste") e
     SwitchDesktop) com a sessao conectada. Esperado: o ajudante NAO captura nem injeta nela (ajudante.log: "desktop de entrada nao e a tela segura") e o
     tecnico ve o aviso de tela segura sem video (seguro_sem_acesso); so Winlogon e protetor de tela sao aceitos.

@@ -148,20 +148,43 @@ func (i *injetorSistema) rodar() {
 	for {
 		select {
 		case op := <-i.fila:
+			// O select do Go escolhe ao acaso entre casos prontos: confere o fechamento antes de aplicar, senao um "baixo"
+			// da fila podia ser aplicado depois do Fechar (falha intermitente no CI de 19/12/2026).
+			if i.estaFechando() {
+				if ehSoltarSistema(op) {
+					i.aplicar(op)
+				}
+				i.drenarAoFechar()
+				return
+			}
 			i.aplicar(op)
 		case <-i.fechando:
-			for {
-				select {
-				case op := <-i.fila:
-					// I2: no fim da sessao so passa o que solta; um "baixo" ainda na fila seria aplicado e ficaria preso.
-					if ehSoltarSistema(op) {
-						i.aplicar(op)
-					}
-				default:
-					i.soltarTudo()
-					return
-				}
+			i.drenarAoFechar()
+			return
+		}
+	}
+}
+
+func (i *injetorSistema) estaFechando() bool {
+	select {
+	case <-i.fechando:
+		return true
+	default:
+		return false
+	}
+}
+
+// drenarAoFechar (I2): no fim da sessao so passa o que solta; um "baixo" ainda na fila seria aplicado e ficaria preso.
+func (i *injetorSistema) drenarAoFechar() {
+	for {
+		select {
+		case op := <-i.fila:
+			if ehSoltarSistema(op) {
+				i.aplicar(op)
 			}
+		default:
+			i.soltarTudo()
+			return
 		}
 	}
 }

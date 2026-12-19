@@ -30,3 +30,11 @@ func (*Pipe) Fechar() {}
 
 // Conectar fora do Windows.
 func Conectar(string) (io.ReadWriteCloser, error) { return nil, errSoWindows }
+
+// NovoPipeReutilizavel fora do Windows.
+func NovoPipeReutilizavel(string, string) (*Pipe, error) { return nil, errSoWindows }
+
+// AceitarSe fora do Windows.
+func (*Pipe) AceitarSe(context.Context, time.Duration, func(uint32) error) (io.ReadWriteCloser, error) {
+	return nil, errSoWindows
+}

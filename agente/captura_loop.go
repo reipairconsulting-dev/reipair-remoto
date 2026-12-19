@@ -34,7 +34,11 @@ const (
 // recriado no novo tamanho e a geometria do mouse e atualizada (R3, R4).
 func (s *Sessao) cicloCaptura() error {
 	runtime.LockOSThread() // DXGI/COM exige a mesma thread do inicio ao fim
-	defer runtime.UnlockOSThread()
+	if s.amb.capturaSistema == nil {
+		defer runtime.UnlockOSThread()
+	}
+	// Com capturaSistema (backend SYSTEM) a thread fica presa a area de trabalho de entrada que o capturador anexou: ela NAO e devolvida ao Go (uma thread
+	// ainda ligada a Winlogon nao pode voltar ao conjunto). Quando a goroutine de captura acaba, o Go encerra a thread.
 	cfg := s.cfg
 	bounds, err := s.amb.limites()
 	if err != nil {
@@ -60,10 +64,16 @@ func (s *Sessao) cicloCaptura() error {
 		fonte = seg.Passo().Fonte
 	}
 	var cap Capturador
-	switch fonte {
-	case ajudante.FonteAjudante:
+	switch {
+	case s.amb.capturaSistema != nil:
+		fonte = ajudante.FonteLocal // o backend captura a area de entrada sozinho, qualquer que seja ela
+		cap, err = s.amb.capturaSistema(bounds, cfg.monitor)
+		if err != nil {
+			return fmt.Errorf("captura: %w", err)
+		}
+	case fonte == ajudante.FonteAjudante:
 		cap = seg.CapturadorAjudante(bounds)
-	case ajudante.FonteNenhuma:
+	case fonte == ajudante.FonteNenhuma:
 		cap = capturaParada{}
 	default:
 		cap, err = novaCaptura(cfg.captura, bounds, cfg.monitor)
@@ -158,7 +168,7 @@ func (s *Sessao) cicloCaptura() error {
 			if errors.Is(err, errSemQuadro) {
 				continue
 			}
-			if errors.Is(err, errRecriarCaptura) {
+			if errors.Is(err, errRecriarCaptura) || errors.Is(err, errTrocouDesktop) {
 				return err
 			}
 			log.Printf("captura: %v", err)

@@ -61,6 +61,54 @@ GERAR O INSTALADOR (nao gerado: o Inno Setup nao esta instalado neste computador
   Modo silencioso e RECUSADO de proposito (trava 10 da 2.3.65.9).
 
 =====================================================================================
+0.7.0  BACKEND SYSTEM POR CONEXAO (modelo AnyDesk)  -  A VALIDAR NO WINDOWS REAL
+=====================================================================================
+O QUE MUDOU: a cada sessao aceita, o servico ("ReiPairRemotoAjudante", agora PORTEIRO) lanca UM "ReiPairRemoto.exe -backend -canal=<nome>" como SYSTEM na
+sessao do console. O backend tem a PROPRIA conexao WebRTC (sinalizacao, pion, captura DXGI da area de trabalho de ENTRADA, VP8, mouse e teclado, SendSAS) e
+segue sozinho a troca Default / Winlogon / Screen-saver (UAC, Ctrl+Alt+Del, bloqueio, protetor): o video nao para mais quando a tela segura abre.
+O PROGRAMA continua dono do que depende do usuario: identidade e presenca, Aceitar/Recusar, janelas (codigo de verificacao, segunda pergunta, faixa de aviso,
+faixa do acesso sem supervisao com Encerrar), senha sem supervisao (Argon2id), assinatura da impressao DTLS, ticket de reconexao, aviso de senha ao servidor.
+O backend nao abre as chaves do usuario (DPAPI): pede ao programa por um pipe local (linhas JSON de ate 8 KiB; agente/backend).
+O ajudante antigo (-ajudante-seguro, pipe "reipair-remoto-ajudante") continua no codigo, mas o servico NAO o lanca mais; sera removido na proxima etapa.
+CAMINHO: programa -> pipe "reipair-remoto-backend" do porteiro (dono SYSTEM, sessao 0, reipair-servico.exe da pasta instalada, conferido ANTES do primeiro byte)
+-> Ola com o pedido assinado -> porteiro confere cliente (sessao do console, exe instalado), integridade, computador VINCULADO e assinatura (folga de 60 s)
+-> lanca o backend em Job (KILL_ON_JOB_CLOSE) -> backend reconfere tudo, cria o pipe do programa (ACL SYSTEM + usuario) e diz "pronto" -> o programa abre o
+pipe conferindo PID, dono SYSTEM, sessao e exe, e manda o ticket inicial POR ESSE PIPE (nunca na linha de comando). Um backend por vez; teto de 8 h.
+FRONTEIRA DE SEGURANCA REAL (M1): quem consegue abrir o pipe do porteiro NAO e a fronteira. A ACL do pipe e a conferencia de PID, sessao e executavel sao defesa em
+profundidade; o que decide e o PEDIDO ASSINADO COM NONCE de uso unico (assinado pelo servidor, com as chaves publicas embutidas; conferido pelo porteiro e de novo pelo backend, com folga
+de 60 s). Sem um pedido assinado valido e ainda nao usado nenhum backend e lancado e nada abre, mesmo que outro processo do mesmo usuario fale com o pipe.
+JANELAS OBRIGATORIAS (I3): o aviso de sessao ativa e a faixa sem supervisao sao PEDIDOS do backend; o programa so responde "ok" depois de a janela existir (3 s de prazo) e
+manda "vivo" a cada 2 s a partir da interface (6 s sem vivo = interface travada). Sem ok ou sem vivo o backend encerra a sessao; nada de video nem entrada antes do ok.
+O programa que recusa o servidor de um pipe (dono, sessao, PID ou executavel diferentes) agora registra a recusa no log (antes so voltava como erro).
+O QUE NAO MUDOU: sem aceite nada abre; pedido assinado de uso unico; a tecnica so ve/controla depois de o dono confirmar o codigo; com aceite + sessao bloqueada
+(Win+L) a entrada fica pausada e o tecnico recebe "seguro_bloqueado"; sem supervisao injeta. Area de transferencia e arquivos: FORA desta versao.
+PLANO B: se o porteiro/backend falhar ANTES do "pronto" (copia portatil, servico parado, instalacao nao confiavel), a sessao roda local como na 0.6.x
+(sem tela segura). Se o backend cair DEPOIS, a faixa e o aviso saem e a sessao termina (nao ha segunda tentativa: o ticket inicial ja pode ter sido usado).
+LOGS: %ProgramData%\ReiPair Remoto\backend.log (backend) e servico-ajudante.log (porteiro). Nunca levam pixel, senha nem ticket.
+
+ROTEIRO DE TESTE MANUAL 0.7.0 (VM ou PC sem uso; conta administradora; o que esta marcado A CONFIRMAR so se prova no Windows real)
+ 1. Instale o instalador completo 0.7.0 (servico "ReiPairRemotoAjudante" automatico) e rode "reipair-servico vincular-ajudante" como o usuario (como na 0.6.x).
+    Confira que o servico esta rodando e que NAO ha processo "ReiPairRemoto.exe -ajudante-seguro".
+ 2. Abra o programa, peca acesso pelo painel da loja e ACEITE. Esperado: em "Detalhes" do Gerenciador de Tarefas aparece UM "ReiPairRemoto.exe" como SYSTEM na
+    sessao do console (sem janela); a janela do codigo de verificacao aparece no programa; so depois do "Sim" o tecnico ve a tela. Encerrando a sessao, o processo SYSTEM some.
+ 3. Sessao com controle: confirme a segunda pergunta; o tecnico move o mouse e digita. A faixa/aviso de sessao ativa fica visivel.
+ 4. UAC (A CONFIRMAR): o tecnico abre algo que pede UAC. O video DEVE continuar mostrando a tela do UAC (Winlogon) sem reconectar, e o tecnico deve conseguir clicar em
+    "Sim". Depois que o UAC fecha, o video volta a area comum sozinho. Repita com "Seguranca do Windows" (Windows Hello).
+ 5. Ctrl+Alt+Del (A CONFIRMAR): o tecnico clica no botao de Ctrl+Alt+Del da pagina. A tela de seguranca deve abrir. Se nao abrir, e a politica SoftwareSASGeneration
+    (este programa NAO a altera); o backend.log registra "SendSAS".
+ 6. Bloqueio (A CONFIRMAR): com sessao COM ACEITE, bloqueie com Win+L. Esperado: o tecnico VE a tela de bloqueio, recebe "seguro_bloqueado" e o teclado dele NAO digita
+    a senha. Desbloqueie localmente: a entrada volta. Em sessao SEM SUPERVISAO o tecnico consegue digitar na tela de bloqueio (por desenho).
+ 7. Acesso sem supervisao: a faixa "Loja X esta acessando este computador [Encerrar]" aparece no PROGRAMA; a senha e pedida ao tecnico pelo DataChannel e conferida no
+    PROGRAMA; 5 erros = 15 min de bloqueio; o botao Encerrar da faixa fecha a sessao.
+ 8. Queda do programa: mate "ReiPairRemoto.exe" (o do usuario) no meio da sessao. Esperado: o backend SYSTEM some em segundos e o tecnico perde a conexao.
+ 9. Queda do backend: mate o processo SYSTEM no Gerenciador (como administrador). Esperado: a faixa e o aviso do programa somem e a janela volta ao "Pronto".
+10. Troca de usuario / logoff com sessao aberta: o backend e derrubado; a proxima sessao do novo usuario exige o vinculo dele.
+11. Servico parado ("sc stop ReiPairRemotoAjudante") durante a sessao: o backend morre junto (Job). Com o servico parado, uma nova sessao cai no plano B (local, sem tela segura).
+12. Copia portatil (sem servico): a sessao funciona como na 0.6.x (tela e controle comuns; tela segura = aviso "seguro_sem_acesso").
+13. Seguranca: um segundo processo comum tentando abrir o pipe "reipair-remoto-backend" ou o pipe do programa deve ser recusado; um pedido repetido (mesmo nonce) deve ser
+    recusado pelo porteiro. DXGI como SYSTEM na area comum (A CONFIRMAR): se a captura falhar, o backend.log mostra "captura DXGI indisponivel" e usa GDI.
+
+=====================================================================================
 0.6.0  AJUDANTE DA TELA SEGURA (UAC, "Seguranca do Windows"/Windows Hello, Ctrl+Alt+Del, bloqueio)
 =====================================================================================
 PROBLEMA: essas janelas abrem na area de trabalho SEGURA (Winlogon). O programa comum roda na sessao do usuario e nao

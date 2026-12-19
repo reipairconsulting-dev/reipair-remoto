@@ -54,8 +54,16 @@ type lancadorFalso struct {
 
 func (l *lancadorFalso) SessaoAtiva() (uint32, bool) { return 1, true }
 func (l *lancadorFalso) SidDoAlvo(lancador.Modo) (string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.sid != "" {
+		return l.sid, l.sidErr
+	}
 	return "S-1-5-21-1-2-3-1001", l.sidErr
 }
+
+// sidTroca muda o usuario logado no console (troca de usuario).
+func (l *lancadorFalso) sidTroca(sid string) { l.mu.Lock(); l.sid = sid; l.mu.Unlock() }
 func (l *lancadorFalso) Iniciar(p lancador.Pedido) (lancador.Processo, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

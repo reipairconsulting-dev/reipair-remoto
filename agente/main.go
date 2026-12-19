@@ -27,38 +27,40 @@ import (
 )
 
 type config struct {
-	sinal       string
-	sala        string
-	ticket      string
-	computador  bool                // modo AnyDesk (2.3.65.25): ID de 9 digitos, presenca e janela Aceitar/Recusar; e o PADRAO em producao
-	presenca    string              // endereco da presenca (so teste; em producao vem de destinos)
-	sessaoUnica bool                // sessao por pedido: termina quando o tecnico sai de vez (e nao ha ticket novo)
-	parear      bool                // pareamento colado (2.3.65.21, obsoleto no fluxo padrao): cola os dados de conexao, consentimento local, ticket novo por conexao
-	edge        string              // base das Edge Functions (fixa em producao)
-	certificado *webrtc.Certificate // A3: um certificado DTLS por conexao de sinalizacao (so com -ticket)
-	verif       *verificacao        // A1/A2: compromisso e codigo da sessao em curso (so com -ticket)
-	semSup      *semSupSessao       // acesso sem supervisao: senha pelo DataChannel no lugar da confirmacao do codigo (nulo = sessao assistida)
-	ajudante    bool                // modo AJUDANTE da tela segura: so o servico o lanca (SYSTEM, sessao do console); sem janela, sem rede
-	liberarFW   bool                // so cria as regras do Firewall (relancado elevado) e sai
-	sair        bool                // so pede a saida limpa da instancia em execucao e sai (o instalador o chama antes de copiar/apagar)
-	ligarInicio bool                // so liga o inicio junto com o Windows (HKCU Run) e sai: o instalador o chama COMO O USUARIO original, nunca elevado
-	minimizado  bool                // abre a janela minimizada (inicio junto com o Windows)
-	fonte       FonteTicket         // nao nulo quando -ticket: entra no Worker com o ticket rr1
-	fps         int
-	kbps        int
-	maxLargura  int
-	monitor     int
-	cpuUsed     int
-	threads     int
-	entrada     bool
-	stun        string
-	captura     string
-	resiliente  bool
-	dropFrame   int
-	maxQ        int
-	adaptativo  bool
-	cursor      bool
-	keepalive   time.Duration
+	sinal        string
+	sala         string
+	ticket       string
+	computador   bool                // modo AnyDesk (2.3.65.25): ID de 9 digitos, presenca e janela Aceitar/Recusar; e o PADRAO em producao
+	presenca     string              // endereco da presenca (so teste; em producao vem de destinos)
+	sessaoUnica  bool                // sessao por pedido: termina quando o tecnico sai de vez (e nao ha ticket novo)
+	parear       bool                // pareamento colado (2.3.65.21, obsoleto no fluxo padrao): cola os dados de conexao, consentimento local, ticket novo por conexao
+	edge         string              // base das Edge Functions (fixa em producao)
+	certificado  *webrtc.Certificate // A3: um certificado DTLS por conexao de sinalizacao (so com -ticket)
+	verif        *verificacao        // A1/A2: compromisso e codigo da sessao em curso (so com -ticket)
+	semSup       *semSupSessao       // acesso sem supervisao: senha pelo DataChannel no lugar da confirmacao do codigo (nulo = sessao assistida)
+	ajudante     bool                // modo AJUDANTE da tela segura: so o servico o lanca (SYSTEM, sessao do console); sem janela, sem rede
+	backend      bool                // modo BACKEND SYSTEM por conexao (0.7): so o porteiro (servico) o lanca, SYSTEM na sessao do console, sem janela
+	canalBackend string              // nome do pipe de controle do porteiro (so com -backend)
+	liberarFW    bool                // so cria as regras do Firewall (relancado elevado) e sai
+	sair         bool                // so pede a saida limpa da instancia em execucao e sai (o instalador o chama antes de copiar/apagar)
+	ligarInicio  bool                // so liga o inicio junto com o Windows (HKCU Run) e sai: o instalador o chama COMO O USUARIO original, nunca elevado
+	minimizado   bool                // abre a janela minimizada (inicio junto com o Windows)
+	fonte        FonteTicket         // nao nulo quando -ticket: entra no Worker com o ticket rr1
+	fps          int
+	kbps         int
+	maxLargura   int
+	monitor      int
+	cpuUsed      int
+	threads      int
+	entrada      bool
+	stun         string
+	captura      string
+	resiliente   bool
+	dropFrame    int
+	maxQ         int
+	adaptativo   bool
+	cursor       bool
+	keepalive    time.Duration
 }
 
 const (
@@ -87,12 +89,17 @@ func main() {
 	flag.DurationVar(&c.keepalive, "keepalive", time.Second, "intervalo do quadro de manutencao com a tela parada")
 	flag.BoolVar(&c.minimizado, "minimizado", false, "abre a janela minimizada na barra de tarefas (usado pelo inicio junto com o Windows)")
 	flag.BoolVar(&c.ajudante, "ajudante-seguro", false, "uso interno do servico: ajudante da tela segura (UAC, Seguranca do Windows, Ctrl+Alt+Del); recusa rodar fora de SYSTEM")
+	flag.BoolVar(&c.backend, "backend", false, "uso interno do servico (porteiro): backend SYSTEM de UMA conexao, com a propria sessao WebRTC; recusa rodar fora de SYSTEM")
+	flag.StringVar(&c.canalBackend, "canal", "", "uso interno do servico: nome do pipe de controle do porteiro (so com -backend)")
 	flag.BoolVar(&c.liberarFW, "liberar-firewall", false, "cria as regras do Firewall do Windows para este executavel (exige administrador) e sai")
 	flag.BoolVar(&c.ligarInicio, "ligar-inicio", false, "liga \"Iniciar junto com o Windows\" para o usuario que o executa (HKCU Run) e sai")
 	flag.BoolVar(&c.sair, "sair", false, "pede a saida limpa da instancia do ReiPair Remoto em execucao nesta sessao (usado pelo instalador) e sai")
 	flag.Parse()
 	if c.ajudante {
 		os.Exit(rodarAjudanteSeguro())
+	}
+	if c.backend {
+		os.Exit(rodarBackend(c))
 	}
 	if c.sair {
 		os.Exit(enviarPedidoSair())
@@ -183,25 +190,10 @@ func main() {
 // prepararAmbiente escolhe o monitor e monta o que a sessao pede ao sistema operacional (aviso, entrada, confirmacao do codigo).
 func prepararAmbiente(c *config) (ambiente, error) {
 	entrada.ConfigurarDPI()
-	n := screenshot.NumActiveDisplays()
-	if n == 0 {
-		return ambiente{}, errors.New("nenhum monitor ativo")
+	idx, err := escolherMonitor(c)
+	if err != nil {
+		return ambiente{}, err
 	}
-	idx := c.monitor
-	if idx < 0 {
-		idx = 0
-		for i := 0; i < n; i++ {
-			if b := screenshot.GetDisplayBounds(i); b.Min.X == 0 && b.Min.Y == 0 {
-				idx = i
-				break
-			}
-		}
-	}
-	if idx >= n {
-		return ambiente{}, fmt.Errorf("monitor %d nao existe (ha %d)", idx, n)
-	}
-	c.monitor = idx
-	log.Printf("monitor %d de %d: %v | entrada=%v | %d fps | %d kbps", idx, n, screenshot.GetDisplayBounds(idx), c.entrada, c.fps, c.kbps)
 
 	amb := ambiente{
 		aviso:     novoAviso(),
@@ -218,6 +210,30 @@ func prepararAmbiente(c *config) (ambiente, error) {
 	}
 	amb.aviso.Atualizar(false, false) // titulo "aguardando tecnico"
 	return amb, nil
+}
+
+// escolherMonitor resolve o indice do monitor (principal quando -1), grava em c.monitor e registra a escolha. Usada pelo programa e pelo backend.
+func escolherMonitor(c *config) (int, error) {
+	n := screenshot.NumActiveDisplays()
+	if n == 0 {
+		return 0, errors.New("nenhum monitor ativo")
+	}
+	idx := c.monitor
+	if idx < 0 {
+		idx = 0
+		for i := 0; i < n; i++ {
+			if b := screenshot.GetDisplayBounds(i); b.Min.X == 0 && b.Min.Y == 0 {
+				idx = i
+				break
+			}
+		}
+	}
+	if idx >= n {
+		return 0, fmt.Errorf("monitor %d nao existe (ha %d)", idx, n)
+	}
+	c.monitor = idx
+	log.Printf("monitor %d de %d: %v | entrada=%v | %d fps | %d kbps", idx, n, screenshot.GetDisplayBounds(idx), c.entrada, c.fps, c.kbps)
+	return idx, nil
 }
 
 // mostrarCodigo imprime o codigo da sala no console, so no console: nunca vai
@@ -407,6 +423,9 @@ func rodar(c config, amb ambiente) error {
 				log.Printf("erro ao criar sessao: %v", err)
 				sessao = nil
 				continue
+			}
+			if amb.aoCriarSessao != nil {
+				amb.aoCriarSessao(sessao) // o backend guarda a sessao corrente para fecha-la na hora se o pipe com o programa cair
 			}
 			if err := sessao.TratarOferta(s.SDP); err != nil {
 				log.Printf("erro na oferta: %v", err)

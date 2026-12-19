@@ -73,6 +73,17 @@ func PermitidoAoAjudante(nome string) bool {
 	return false
 }
 
+// PermitidoAoBackend e a regra do BACKEND SYSTEM por conexao (0.7): lista FECHADA com as tres areas de trabalho que recebem a entrada numa sessao
+// interativa, "Default" (a comum), "Winlogon" (UAC, Ctrl+Alt+Del, bloqueio, login) e "Screen-saver", sem diferenciar maiusculas. Qualquer outro nome
+// (vazio, area criada por outro programa) e recusado: o backend nao se prende ao que nao conhece.
+func PermitidoAoBackend(nome string) bool {
+	switch igual(nome) {
+	case "default", "winlogon", "screen-saver":
+		return true
+	}
+	return false
+}
+
 func igual(s string) string {
 	b := []byte(s)
 	for i, c := range b {

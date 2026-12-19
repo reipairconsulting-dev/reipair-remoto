@@ -40,24 +40,42 @@ func abrirCanalAjudante() (io.ReadWriteCloser, error) {
 // pipe cujo DONO e SYSTEM (o ajudante cria o pipe com "O:SY"; um processo comum nao consegue atribuir esse dono) e, se o token do processo puder ser lido,
 // token SYSTEM. Sem servico, o erro e rapido (5 tentativas de 200 ms).
 func abrirCanalAjudanteCom(nome string, exigirSystem bool) (io.ReadWriteCloser, error) {
+	rw, err := abrirPipeConferido(nome, 5, 200*time.Millisecond, func(h windows.Handle) error { return conferirServidorAjudante(h, exigirSystem) })
+	if err != nil {
+		if errors.Is(err, errServidorNaoConfiavel) {
+			return nil, fmt.Errorf("o dono do pipe do ajudante nao e confiavel: %w", err)
+		}
+		return nil, fmt.Errorf("ajudante do servico nao encontrado: %w", err)
+	}
+	return rw, nil
+}
+
+// errServidorNaoConfiavel: o pipe existe, mas quem o criou nao passou na conferencia (nenhum byte foi mandado).
+var errServidorNaoConfiavel = errors.New("servidor do pipe nao confiavel")
+
+// abrirPipeConferido abre o pipe nome como CLIENTE (OVERLAPPED, SECURITY_SQOS_PRESENT|SECURITY_IDENTIFICATION: o servidor so consegue IDENTIFICAR este
+// processo, nunca se passar por ele) e, ANTES de devolver o canal, roda conferir(handle) sobre o servidor. Falha da conferencia fecha o handle e devolve
+// errServidorNaoConfiavel encadeado; pipe que ainda nao existe repete ate tentativas vezes, esperando intervalo entre elas.
+func abrirPipeConferido(nome string, tentativas int, intervalo time.Duration, conferir func(windows.Handle) error) (io.ReadWriteCloser, error) {
 	pn, err := windows.UTF16PtrFromString(`\\.\pipe\` + nome)
 	if err != nil {
 		return nil, err
 	}
 	var h windows.Handle
-	for i := 0; i < 5; i++ {
+	for i := 0; i < tentativas; i++ {
 		h, err = windows.CreateFile(pn, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING,
 			windows.FILE_FLAG_OVERLAPPED|windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION, 0)
 		if err == nil {
-			if e := conferirServidorAjudante(h, exigirSystem); e != nil {
+			if e := conferir(h); e != nil {
+				log.Printf("pipe: o servidor do pipe foi RECUSADO na conferencia (%v)", e) // M5: antes a recusa so voltava como erro, sem rastro no log
 				_ = windows.CloseHandle(h)
-				return nil, fmt.Errorf("o dono do pipe do ajudante nao e confiavel: %w", e)
+				return nil, fmt.Errorf("%w: %w", errServidorNaoConfiavel, e)
 			}
 			return canal.EmbrulharCliente(h), nil
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(intervalo)
 	}
-	return nil, fmt.Errorf("ajudante do servico nao encontrado: %w", err)
+	return nil, err
 }
 
 // ---- lado do AJUDANTE ----

@@ -6,6 +6,7 @@ import (
 	"log"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -32,6 +33,7 @@ var (
 	pGetSystemMetricsAvis = u32.NewProc("GetSystemMetrics")
 	pIsWindow             = u32.NewProc("IsWindow")
 	pGetCurrentThreadID   = kernel32Aviso.NewProc("GetCurrentThreadId")
+	pSendMsgTimeout       = u32.NewProc("SendMessageTimeoutW")
 )
 
 const (
@@ -143,10 +145,35 @@ func (j *janelaAviso) existe() bool {
 	return r != 0
 }
 
+// responde manda WM_NULL para a janela e espera a thread dela atender (ate prazo). false = a thread da janela esta travada (ou a janela sumiu).
+func (j *janelaAviso) responde(prazo time.Duration) bool {
+	if j.hwnd == 0 {
+		return false
+	}
+	const smtoAbortIfHung = 0x0002
+	var res uintptr
+	r, _, _ := pSendMsgTimeout.Call(j.hwnd, 0 /* WM_NULL */, 0, 0, smtoAbortIfHung, uintptr(prazo/time.Millisecond), uintptr(unsafe.Pointer(&res)))
+	return r != 0
+}
+
 // avisoWindows implementa indicador.
 type avisoWindows struct {
 	mu     sync.Mutex
 	janela *janelaAviso
+	vista  atomic.Pointer[janelaAviso] // copia de janela para Visivel e Responde lerem sem esperar o mu (Atualizar pode segurar o mu por ate 3 s)
+}
+
+// Visivel diz se a faixa de sessao ativa existe agora (so entao o programa responde "ok" ao backend).
+func (a *avisoWindows) Visivel() bool {
+	j := a.vista.Load()
+	return j != nil && j.existe()
+}
+
+// Responde diz se a thread da interface atende mensagens agora (SendMessageTimeout na faixa de aviso, 1 s). Sem faixa = false: sessao ativa sem
+// aviso visivel nao pode continuar.
+func (a *avisoWindows) Responde() bool {
+	j := a.vista.Load()
+	return j != nil && j.responde(time.Second)
 }
 
 func novoAviso() indicador { return &avisoWindows{} }
@@ -175,6 +202,7 @@ func (a *avisoWindows) Atualizar(ativo, controle bool) {
 		if a.janela != nil {
 			a.janela.fechar()
 			a.janela = nil
+			a.vista.Store(nil)
 		}
 		return
 	}
@@ -182,6 +210,7 @@ func (a *avisoWindows) Atualizar(ativo, controle bool) {
 	definirTituloConsole(titulo)
 	if a.janela == nil {
 		a.janela = novaJanelaAviso(faixa)
+		a.vista.Store(a.janela)
 	} else {
 		a.janela.definirTexto(faixa)
 	}

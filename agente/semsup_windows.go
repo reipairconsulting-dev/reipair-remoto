@@ -315,8 +315,15 @@ func procFaixa(hwnd, msg, wp, lp uintptr) uintptr {
 // faixaSemSupervisao mostra a faixa sempre no topo, sem tirar o foco de quem esta usando o computador, e devolve a funcao que a fecha. So avisa:
 // o botao Encerrar chama `encerrar` (que fecha a sessao). Nao pede nada.
 func faixaSemSupervisao(loja string, encerrar func()) func() {
+	fechar, _ := faixaSemSupervisaoOk(loja, encerrar)
+	return fechar
+}
+
+// faixaSemSupervisaoOk e faixaSemSupervisao e diz tambem se a faixa EXISTE de fato (o backend so libera a sessao depois desse ok).
+func faixaSemSupervisaoOk(loja string, encerrar func()) (func(), bool) {
 	pronta := make(chan struct{})
 	fim := make(chan struct{})
+	var criada atomic.Bool
 	var tid uint32
 	go func() {
 		defer close(fim)
@@ -350,6 +357,7 @@ func faixaSemSupervisao(loja string, encerrar func()) func() {
 		fp := fonte(16, 700)
 		criarFilhoDe(hw, "STATIC", "A loja "+loja+" está acessando este computador", ssLeft|ssCenterImage, 0, 12, 4, larguraFaixa-150, 30, 0, fp)
 		criarFilhoDe(hw, "BUTTON", "Encerrar", bsPushButton, 0, larguraFaixa-120, 5, 100, 28, idEncerrarFaixa, fp)
+		criada.Store(true)
 		close(pronta)
 		var m mensagemWin
 		for {
@@ -369,6 +377,7 @@ func faixaSemSupervisao(loja string, encerrar func()) func() {
 	case <-pronta:
 	case <-time.After(3 * time.Second):
 	}
+	ok := criada.Load()
 	var uma sync.Once
 	return func() {
 		uma.Do(func() {
@@ -385,5 +394,5 @@ func faixaSemSupervisao(loja string, encerrar func()) func() {
 			case <-time.After(3 * time.Second):
 			}
 		})
-	}
+	}, ok
 }

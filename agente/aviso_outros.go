@@ -22,3 +22,6 @@ func confirmarControleLocal() bool { return false }
 
 // confirmarCodigoLocal: sem janela nativa fora do Windows, nunca confirma.
 func confirmarCodigoLocal(string) bool { return false }
+
+// Visivel: fora do Windows o aviso e o log, que sempre "existe".
+func (avisoLog) Visivel() bool { return true }

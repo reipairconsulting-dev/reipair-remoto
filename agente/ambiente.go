@@ -36,6 +36,13 @@ type ambiente struct {
 	aoLiberar func()
 	// geometria monta a geometria de entrada para o monitor.
 	geometria func(monitor image.Rectangle) entrada.Geometria
+	// capturaSistema, quando presente, cria o capturador da rodada em vez da escolha por fonte (so o backend SYSTEM, 0.7): a thread de captura fica presa
+	// a area de trabalho de entrada e nao e devolvida ao Go (cicloCaptura nao chama UnlockOSThread).
+	capturaSistema funcaoCapturaSistema
+	// ctrlAltDel pede o Ctrl+Alt+Del por software (SendSAS) no backend SYSTEM. Nulo no programa portatil e no programa de usuario.
+	ctrlAltDel func()
+	// aoCriarSessao roda toda vez que rodar() cria uma Sessao (o backend guarda a corrente para fecha-la na hora se o pipe com o programa cair).
+	aoCriarSessao func(*Sessao)
 }
 
 // semAviso e o indicador nulo (testes e plataformas sem janela).

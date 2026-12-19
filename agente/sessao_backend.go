@@ -114,7 +114,8 @@ type uiPrograma struct {
 
 var _ backend.Ui = (*uiPrograma)(nil)
 
-func (u *uiPrograma) Aviso(ativo, controle bool) {
+// Aviso mostra o indicador e so devolve true (o "ok" ao backend) se a janela existe de fato. Fechar o aviso (ativo=false) sempre devolve true.
+func (u *uiPrograma) Aviso(ativo, controle bool) bool {
 	u.mu.Lock()
 	if u.av == nil {
 		u.av = u.novoAviso()
@@ -122,12 +123,30 @@ func (u *uiPrograma) Aviso(ativo, controle bool) {
 	av := u.av
 	u.mu.Unlock()
 	av.Atualizar(ativo, controle)
+	if !ativo {
+		return true
+	}
+	if v, ok := av.(interface{ Visivel() bool }); ok {
+		return v.Visivel()
+	}
+	return true
+}
+
+// Vivo: a thread da interface atende mensagens agora? Sem indicador nativo (testes, fora do Windows) nao ha thread a vigiar.
+func (u *uiPrograma) Vivo() bool {
+	u.mu.Lock()
+	av := u.av
+	u.mu.Unlock()
+	if r, ok := av.(interface{ Responde() bool }); ok {
+		return r.Responde()
+	}
+	return true
 }
 
 func (u *uiPrograma) ConfirmarCodigo(codigo string) bool { return confirmarCodigoLocal(codigo) }
 func (u *uiPrograma) ConfirmarControle() bool            { return confirmarControleLocal() }
-func (u *uiPrograma) FaixaSem(loja string, encerrar func()) func() {
-	return faixaSemSupervisao(loja, encerrar)
+func (u *uiPrograma) FaixaSem(loja string, encerrar func()) (func(), bool) {
+	return faixaSemSupervisaoOk(loja, encerrar)
 }
 func (u *uiPrograma) VerificarSenha(senha, totp string) backend.ResSenha {
 	return resultadoDeVerificar(u.ss.Verificar(senha, totp))

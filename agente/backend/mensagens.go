@@ -40,10 +40,10 @@ const (
 	TIniciar  = "iniciar"  // programa -> backend {sessao, ticket, controle, sem_sup, loja, totp}
 
 	// Backend -> programa.
-	TAviso             = "aviso"              // {ativo, controle}
+	TAviso             = "aviso"              // {ativo, controle} -> resp{ok} (ok so depois de a janela existir)
 	TConfirmarCodigo   = "confirmar_codigo"   // {codigo} -> resp{ok}
 	TConfirmarControle = "confirmar_controle" // -> resp{ok}
-	TFaixaSem          = "faixa_sem"          // {loja}
+	TFaixaSem          = "faixa_sem"          // {loja} -> resp{ok} (ok so depois de a faixa existir)
 	TFaixaFechar       = "faixa_fechar"       //
 	TVerificarSenha    = "verificar_senha"    // {s, ct} -> resp{res: ok|errada|bloqueado|falha, r, bloqueou, ate}
 	TResultadoSenha    = "resultado_senha"    // {correta}
@@ -54,6 +54,7 @@ const (
 
 	// Programa -> backend.
 	TEncerrar = "encerrar"
+	TVivo     = "vivo" // a cada 2 s, enviado a partir da thread da interface: sem "vivo" por 6 s o backend encerra a sessao
 
 	// Resposta a um pedido com id (os dois sentidos).
 	TResp = "resp"
@@ -145,13 +146,13 @@ var tiposConhecidos = map[string]bool{
 	TOla: true, TPronto: true, TRecusado: true, TConfig: true, TErro: true, TIniciar: true,
 	TAviso: true, TConfirmarCodigo: true, TConfirmarControle: true, TFaixaSem: true, TFaixaFechar: true,
 	TVerificarSenha: true, TResultadoSenha: true, TAssinarImpressao: true, TTicket: true, TEstado: true, TFim: true,
-	TEncerrar: true, TResp: true,
+	TEncerrar: true, TVivo: true, TResp: true,
 }
 
 // EhPedido diz se o tipo e um pedido que espera resposta (leva id).
 func EhPedido(t string) bool {
 	switch t {
-	case TConfirmarCodigo, TConfirmarControle, TVerificarSenha, TAssinarImpressao, TTicket:
+	case TConfirmarCodigo, TConfirmarControle, TVerificarSenha, TAssinarImpressao, TTicket, TAviso, TFaixaSem:
 		return true
 	}
 	return false
@@ -213,7 +214,7 @@ func (m Msg) Validar() error {
 		if m.Codigo == "" || m.ID == 0 {
 			return fmt.Errorf("%w: confirmar_codigo", ErrCampo)
 		}
-	case TConfirmarControle, TVerificarSenha, TAssinarImpressao, TTicket:
+	case TConfirmarControle, TVerificarSenha, TAssinarImpressao, TTicket, TAviso:
 		if m.ID == 0 {
 			return fmt.Errorf("%w: pedido sem id", ErrCampo)
 		}
@@ -221,8 +222,8 @@ func (m Msg) Validar() error {
 			return fmt.Errorf("%w: assinar_impressao", ErrCampo)
 		}
 	case TFaixaSem:
-		if m.Loja == "" {
-			return fmt.Errorf("%w: faixa sem loja", ErrCampo)
+		if m.Loja == "" || m.ID == 0 {
+			return fmt.Errorf("%w: faixa_sem sem loja ou sem id", ErrCampo)
 		}
 	case TResp:
 		if m.ID == 0 {

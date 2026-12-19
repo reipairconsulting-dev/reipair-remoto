@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/reipair/reipair-remoto/agente/entrada"
 	"github.com/reipair/reipair-remoto/agente/permanente/conta"
 	"github.com/reipair/reipair-remoto/agente/permanente/servidor"
+	"github.com/reipair/reipair-remoto/protocolo"
 )
 
 // Backend SYSTEM por conexao (0.7, modelo AnyDesk). Este arquivo e a parte PURA (regras e adaptadores testados em qualquer computador); o que chama o
@@ -105,8 +107,11 @@ type conversaBackend interface {
 }
 
 // fonteBackend entrega o ticket inicial (que o programa mandou pelo pipe) na primeira conexao e, nas seguintes, pede ticket novo ao programa.
+// I4: o ticket rr1 carrega o id da sessao (campo "sid"); antes de usar qualquer ticket (o inicial e os novos) o backend confere que o "sid" e o da sessao
+// ASSINADA no pedido. Um programa adulterado nao consegue levar o backend para a sala de outra sessao. A assinatura do ticket quem confere e o Worker.
 type fonteBackend struct {
 	conv     conversaBackend
+	sessao   string // id da sessao assinada no pedido (planoBackend.Sessao)
 	mu       sync.Mutex
 	primeiro string
 }
@@ -116,10 +121,31 @@ func (f *fonteBackend) Proximo(ctx context.Context) (string, error) {
 	t := f.primeiro
 	f.primeiro = ""
 	f.mu.Unlock()
-	if t != "" {
-		return t, nil
+	if t == "" {
+		var err error
+		if t, err = f.conv.Ticket(ctx); err != nil {
+			return "", err
+		}
 	}
-	return f.conv.Ticket(ctx)
+	if err := conferirTicketDaSessao(t, f.sessao); err != nil {
+		return "", err
+	}
+	return t, nil
+}
+
+// conferirTicketDaSessao recusa o ticket cujo "sid" nao e o da sessao assinada (ou cuja forma nao permite ler o "sid").
+func conferirTicketDaSessao(ticket, sessao string) error {
+	if sessao == "" {
+		return errors.New("ticket recusado: o backend nao tem a sessao assinada para comparar")
+	}
+	sid, err := protocolo.SidDoTicket(ticket)
+	if err != nil {
+		return fmt.Errorf("ticket recusado: %w", err)
+	}
+	if !strings.EqualFold(sid, sessao) {
+		return errors.New("ticket recusado: e de outra sessao que a do pedido assinado")
+	}
+	return nil
 }
 
 // verificarSenhaRemota liga semSupSessao.Verificar ao programa: a conferencia (Argon2id, contador de erros, bloqueio de 15 min) e do programa; aqui o
@@ -172,7 +198,7 @@ func montarSessaoBackend(base config, conv conversaBackend, plano planoBackend, 
 	cfg.computador = true
 	cfg.sessaoUnica = true
 	cfg.entrada = plano.Controle
-	cfg.fonte = &fonteBackend{conv: conv, primeiro: ini.Ticket}
+	cfg.fonte = &fonteBackend{conv: conv, sessao: plano.Sessao, primeiro: ini.Ticket}
 	// "Pausada": sessao com aceite do dono e tela bloqueada (Win+L). Sem supervisao nao pausa (a loja ja foi autorizada e a senha conferida).
 	pausada := func() bool { return !plano.SemSup && hw.Sistema.SessaoBloqueada() }
 	if plano.SemSup {
@@ -211,6 +237,16 @@ func montarSessaoBackend(base config, conv conversaBackend, plano planoBackend, 
 func executarBackend(ctx context.Context, cfg config, amb ambiente, programaFechou, controleFechou <-chan struct{}, sessaoAtual func() *Sessao, executar func(context.Context, config, ambiente)) int {
 	ctx, cancelar := context.WithCancel(ctx)
 	defer cancelar()
+	// M7: sessao criada DEPOIS do cancelamento (a oferta chegou no meio do fechamento) e fechada na hora: nao fica nenhuma sessao viva no processo.
+	aoCriar := amb.aoCriarSessao
+	amb.aoCriarSessao = func(s *Sessao) {
+		if aoCriar != nil {
+			aoCriar(s)
+		}
+		if ctx.Err() != nil {
+			s.Fechar()
+		}
+	}
 	feito := make(chan struct{})
 	go func() {
 		defer close(feito)
@@ -230,10 +266,11 @@ func executarBackend(ctx context.Context, cfg config, amb ambiente, programaFech
 	fechar, codigo := decidirFim(ses, pipe, ctl, canc)
 	if fechar {
 		log.Print("backend: fim da conexao com o programa ou com o porteiro; fechando a sessao")
+		// Cancela ANTES de ler a sessao corrente: quem a criar depois ve ctx.Err() (aoCriarSessao acima) e quem criou antes aparece em sessaoAtual().
+		cancelar()
 		if s := sessaoAtual(); s != nil {
 			s.Fechar()
 		}
-		cancelar()
 	}
 	select {
 	case <-feito:

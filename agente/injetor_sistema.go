@@ -133,7 +133,7 @@ func (i *injetorSistema) CtrlAltDel() {
 // Descartados diz quantos movimentos/rolagens foram descartados por fila cheia (diagnostico e testes).
 func (i *injetorSistema) Descartados() int64 { return i.descartados.Load() }
 
-// Fechar para de aceitar eventos, aplica o que ja estava na fila, solta tudo o que ficou apertado e encerra a goroutine (espera ate 2 s).
+// Fechar para de aceitar eventos, descarta da fila tudo que nao seja "soltar" (tecla ou botao), solta tudo o que ficou apertado e encerra a goroutine (espera ate 2 s).
 func (i *injetorSistema) Fechar() {
 	i.uma.Do(func() { close(i.fechando) })
 	select {
@@ -153,7 +153,10 @@ func (i *injetorSistema) rodar() {
 			for {
 				select {
 				case op := <-i.fila:
-					i.aplicar(op)
+					// I2: no fim da sessao so passa o que solta; um "baixo" ainda na fila seria aplicado e ficaria preso.
+					if ehSoltarSistema(op) {
+						i.aplicar(op)
+					}
 				default:
 					i.soltarTudo()
 					return
@@ -186,7 +189,8 @@ func (i *injetorSistema) areaOk() bool {
 	trocou := i.anexada != "" && !strings.EqualFold(i.anexada, anexada)
 	i.anexada = anexada
 	if trocou {
-		i.soltarTudo() // o que estava apertado na area antiga nao pode ficar preso na nova
+		i.proxPausa = time.Time{} // M3: a area nova pode ter outro estado de bloqueio; reavalia a pausa no proximo evento
+		i.soltarTudo()            // o que estava apertado na area antiga nao pode ficar preso na nova
 	}
 	return true
 }
@@ -204,6 +208,11 @@ func (i *injetorSistema) estaPausada() bool {
 	return i.pausadaVal
 }
 
+// ehSoltarSistema diz se o evento e so um "soltar" de tecla ou botao (o unico tipo que passa durante o fechamento e a pausa).
+func ehSoltarSistema(op opSistema) bool {
+	return !op.sas && !op.inj.Baixo && (op.inj.Op == ajudante.OpTecla || op.inj.Op == ajudante.OpBotao)
+}
+
 func chaveTeclaSistema(inj ajudante.Injecao) uint32 {
 	k := uint32(inj.Scan)
 	if inj.Estendida {
@@ -219,7 +228,7 @@ func (i *injetorSistema) aplicar(op opSistema) {
 		}
 	}
 	inj := op.inj
-	solta := !op.sas && !inj.Baixo && (inj.Op == ajudante.OpTecla || inj.Op == ajudante.OpBotao)
+	solta := ehSoltarSistema(op)
 	if !i.areaOk() {
 		return
 	}

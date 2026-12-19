@@ -300,3 +300,61 @@ func TestPorteiroDerrubaOBackendNaTrocaDeAlvoENaParada(t *testing.T) {
 		})
 	}
 }
+
+// I5: o alvo (sessao do console + usuario) pode mudar durante as conferencias. Logo antes de lancar e antes do "pronto" o porteiro confere de novo
+// (sem bloquear) e aborta se o alvo mudou, o contexto acabou ou veio pedido de queda.
+func TestPorteiroAbortaSeOAlvoMudaAntesDeLancarOuAntesDoPronto(t *testing.T) {
+	t.Run("alvo mudou antes de lancar", func(t *testing.T) {
+		c := novoPorteiro(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		c.l.sidTroca("S-1-5-21-9-9-9-1002") // outro usuario assumiu o console durante as conferencias
+		cli, feito := c.conectar(ctx)
+		c.ola(cli)
+		if m := lerDoPorteiro(t, cli); m.T != backend.TRecusado || m.Erro != "sessao_mudou" {
+			t.Fatalf("resposta: %+v", m)
+		}
+		<-feito
+		if len(c.l.pedidos) != 0 {
+			t.Fatalf("nenhum backend pode ser lancado para o alvo antigo: %d", len(c.l.pedidos))
+		}
+	})
+	t.Run("contexto acabou antes de lancar", func(t *testing.T) {
+		c := novoPorteiro(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		cli, feito := c.conectar(ctx)
+		c.ola(cli)
+		if m := lerDoPorteiro(t, cli); m.T != backend.TRecusado || m.Erro != "sessao_mudou" {
+			t.Fatalf("resposta: %+v", m)
+		}
+		<-feito
+		if len(c.l.pedidos) != 0 {
+			t.Fatalf("lancamentos: %d", len(c.l.pedidos))
+		}
+	})
+	t.Run("alvo mudou depois de lancar e antes do pronto", func(t *testing.T) {
+		c := novoPorteiro(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() { // backend falso: ao ler a config o console troca de usuario, e so entao ele responde "pronto"
+			crw := <-c.ctrl.cliente
+			if _, err := backend.NovoLeitor(crw).Ler(); err != nil {
+				return
+			}
+			c.l.sidTroca("S-1-5-21-9-9-9-1002")
+			_ = backend.Escrever(crw, backend.Msg{T: backend.TPronto})
+		}()
+		cli, feito := c.conectar(ctx)
+		c.ola(cli)
+		if m := lerDoPorteiro(t, cli); m.T != backend.TRecusado || m.Erro != "sessao_mudou" {
+			t.Fatalf("o pronto nao pode ser entregue para o alvo antigo: %+v", m)
+		}
+		<-feito
+		select {
+		case <-c.l.proc.encerrou:
+		default:
+			t.Fatal("o backend lancado deveria ter sido derrubado")
+		}
+	})
+}

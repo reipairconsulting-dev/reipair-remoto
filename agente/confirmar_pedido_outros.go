@@ -14,6 +14,12 @@ func confirmarPedidoLocal(string, time.Duration) respostaPedido { return respRec
 func perguntarPermitirSemSupervisao(string) bool { return false }
 
 func faixaSemSupervisao(loja string, encerrar func()) func() {
+	fechar, _ := faixaSemSupervisaoOk(loja, encerrar)
+	return fechar
+}
+
+// faixaSemSupervisaoOk: fora do Windows a faixa e o log, que sempre "existe".
+func faixaSemSupervisaoOk(loja string, encerrar func()) (func(), bool) {
 	log.Printf("SESSAO SEM SUPERVISAO: a loja %s esta acessando este computador", loja)
-	return func() {}
+	return func() {}, true
 }

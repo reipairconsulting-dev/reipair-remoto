@@ -23,11 +23,12 @@ func amostras() []Msg {
 		{T: TConfig, Carga: json.RawMessage(`{"pedido":{}}`), PidPrograma: 77, Sid: sidTeste, Pipe: pipeTeste},
 		{T: TErro, Erro: "sem vinculo"},
 		{T: TIniciar, Sessao: "aaaaaaaa-0000-0000-0000-000000000001", Ticket: "rr1.abc.def", Controle: true, SemSup: true, Loja: "Loja Ação", TOTP: true},
-		{T: TAviso, Ativo: true, Controle: true},
+		{T: TAviso, ID: 6, Ativo: true, Controle: true},
 		{T: TConfirmarCodigo, ID: 1, Codigo: "123456"},
 		{T: TConfirmarControle, ID: 2},
-		{T: TFaixaSem, Loja: "Loja X"},
+		{T: TFaixaSem, ID: 7, Loja: "Loja X"},
 		{T: TFaixaFechar},
+		{T: TVivo},
 		{T: TVerificarSenha, ID: 3, S: "senha com \"aspas\" e acento ç", CT: "123456"},
 		{T: TResultadoSenha, Correta: true},
 		{T: TAssinarImpressao, ID: 4, Sessao: "s1", Imp: "AA:BB", Car: 1700000000},
@@ -120,7 +121,7 @@ func TestTipoDesconhecidoEVersaoErradaSaoRecusados(t *testing.T) {
 func TestCaractereDeControleNosCamposDeTextoEhRecusado(t *testing.T) {
 	for _, m := range []Msg{
 		{T: TEstado, Texto: "linha\x00nula"},
-		{T: TFaixaSem, Loja: "Loja\nX"},
+		{T: TFaixaSem, ID: 7, Loja: "Loja\nX"},
 		{T: TConfirmarCodigo, ID: 1, Codigo: "12\x1b34"},
 		{T: TRecusado, Erro: "x\ry"},
 		{T: TIniciar, Sessao: "s", Ticket: "rr1.a\x7f.b"},
@@ -155,6 +156,8 @@ func TestCamposObrigatoriosENomesDePipeESid(t *testing.T) {
 		{T: TResp},                           // sem id
 		{T: TAssinarImpressao, ID: 1, Sessao: "s"},
 		{T: TFaixaSem},
+		{T: TFaixaSem, Loja: "Loja X"}, // sem id
+		{T: TAviso, Ativo: true},       // sem id
 		{T: TPronto, Pipe: "reipair-remoto-curto"},
 	}
 	for i, m := range ruins {

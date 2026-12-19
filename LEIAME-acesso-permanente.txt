@@ -74,6 +74,12 @@ CAMINHO: programa -> pipe "reipair-remoto-backend" do porteiro (dono SYSTEM, ses
 -> Ola com o pedido assinado -> porteiro confere cliente (sessao do console, exe instalado), integridade, computador VINCULADO e assinatura (folga de 60 s)
 -> lanca o backend em Job (KILL_ON_JOB_CLOSE) -> backend reconfere tudo, cria o pipe do programa (ACL SYSTEM + usuario) e diz "pronto" -> o programa abre o
 pipe conferindo PID, dono SYSTEM, sessao e exe, e manda o ticket inicial POR ESSE PIPE (nunca na linha de comando). Um backend por vez; teto de 8 h.
+FRONTEIRA DE SEGURANCA REAL (M1): quem consegue abrir o pipe do porteiro NAO e a fronteira. A ACL do pipe e a conferencia de PID, sessao e executavel sao defesa em
+profundidade; o que decide e o PEDIDO ASSINADO COM NONCE de uso unico (assinado pelo servidor, com as chaves publicas embutidas; conferido pelo porteiro e de novo pelo backend, com folga
+de 60 s). Sem um pedido assinado valido e ainda nao usado nenhum backend e lancado e nada abre, mesmo que outro processo do mesmo usuario fale com o pipe.
+JANELAS OBRIGATORIAS (I3): o aviso de sessao ativa e a faixa sem supervisao sao PEDIDOS do backend; o programa so responde "ok" depois de a janela existir (3 s de prazo) e
+manda "vivo" a cada 2 s a partir da interface (6 s sem vivo = interface travada). Sem ok ou sem vivo o backend encerra a sessao; nada de video nem entrada antes do ok.
+O programa que recusa o servidor de um pipe (dono, sessao, PID ou executavel diferentes) agora registra a recusa no log (antes so voltava como erro).
 O QUE NAO MUDOU: sem aceite nada abre; pedido assinado de uso unico; a tecnica so ve/controla depois de o dono confirmar o codigo; com aceite + sessao bloqueada
 (Win+L) a entrada fica pausada e o tecnico recebe "seguro_bloqueado"; sem supervisao injeta. Area de transferencia e arquivos: FORA desta versao.
 PLANO B: se o porteiro/backend falhar ANTES do "pronto" (copia portatil, servico parado, instalacao nao confiavel), a sessao roda local como na 0.6.x

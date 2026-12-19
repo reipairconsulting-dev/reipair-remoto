@@ -86,6 +86,24 @@ type backendAtivo struct {
 
 func (b *backendAtivo) derrubar(motivo string) { b.uma.Do(func() { b.derruba <- motivo }) }
 
+// abortarSeMudou confere, sem bloquear, se esta conexao ainda vale: nenhum pedido de queda chegou (b.derruba), o contexto nao acabou e o alvo atual
+// (sessao do console e usuario) ainda e o alvo recebido. Devolve o motivo ("" = pode seguir). Chamado logo antes de lancar o backend e antes de
+// entregar o "pronto": o alvo pode mudar durante as conferencias (Win+L, troca de usuario) e um backend lancado para o alvo antigo nao pode seguir.
+func (p *Porteiro) abortarSeMudou(ctx context.Context, b *backendAtivo, alvo ajudante.Alvo) string {
+	select {
+	case m := <-b.derruba:
+		return m
+	default:
+	}
+	if ctx.Err() != nil {
+		return "porteiro parando"
+	}
+	if p.alvo() != alvo {
+		return "sessao ou usuario do console mudou"
+	}
+	return ""
+}
+
 func (p *Porteiro) log(f string, a ...any) {
 	if p.Log != nil {
 		p.Log(f, a...)
@@ -238,6 +256,11 @@ func (p *Porteiro) atender(ctx context.Context, rw io.ReadWriteCloser, pidProgra
 		p.log("porteiro: validacao: %v", err)
 		return
 	}
+	if motivo := p.abortarSeMudou(ctx, b, alvo); motivo != "" {
+		p.recusar(rw, "sessao_mudou")
+		p.log("porteiro: backend nao lancado: %s", motivo)
+		return
+	}
 	proc, err := p.Lancador.Iniciar(ped)
 	if err != nil {
 		p.recusar(rw, "falha_ao_lancar")
@@ -271,6 +294,11 @@ func (p *Porteiro) atender(ctx context.Context, rw io.ReadWriteCloser, pidProgra
 		p.recusar(rw, "falha_ao_lancar")
 		p.log("porteiro: o backend nao ficou pronto (%v)", err)
 		return
+	}
+	if motivo := p.abortarSeMudou(ctx, b, alvo); motivo != "" {
+		p.recusar(rw, "sessao_mudou")
+		p.log("porteiro: backend (pid %d) derrubado antes do pronto: %s", proc.PID(), motivo)
+		return // os defer derrubam o processo
 	}
 	if err := backend.Escrever(rw, backend.Msg{T: backend.TPronto, PidBackend: proc.PID(), Pipe: nomePrograma}); err != nil {
 		return

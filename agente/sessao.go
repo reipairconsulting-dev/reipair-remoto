@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
 	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
@@ -95,11 +96,13 @@ func NovaSessao(cfg config, amb ambiente, enviarWS func(any)) (*Sessao, error) {
 		return nil, err
 	}
 	opcoes := []func(*webrtc.API){webrtc.WithMediaEngine(me), webrtc.WithInterceptorRegistry(ir)}
+	// I1: o mDNS do pion faz bind em 0.0.0.0:5353 (e aciona o Firewall); aqui nao e usado, entao fica desligado em producao e nos testes.
+	var se webrtc.SettingEngine
+	se.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 	if ajusteICE != nil { // so os testes definem: ICE restrito ao loopback, sem abrir socket em todas as interfaces
-		var se webrtc.SettingEngine
 		ajusteICE(&se)
-		opcoes = append(opcoes, webrtc.WithSettingEngine(se))
 	}
+	opcoes = append(opcoes, webrtc.WithSettingEngine(se))
 	api := webrtc.NewAPI(opcoes...)
 	conf := webrtc.Configuration{}
 	if cfg.certificado != nil { // A3: certificado estavel por conexao de sinalizacao

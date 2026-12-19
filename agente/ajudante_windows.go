@@ -67,6 +67,7 @@ func abrirPipeConferido(nome string, tentativas int, intervalo time.Duration, co
 			windows.FILE_FLAG_OVERLAPPED|windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION, 0)
 		if err == nil {
 			if e := conferir(h); e != nil {
+				log.Printf("pipe: o servidor do pipe foi RECUSADO na conferencia (%v)", e) // M5: antes a recusa so voltava como erro, sem rastro no log
 				_ = windows.CloseHandle(h)
 				return nil, fmt.Errorf("%w: %w", errServidorNaoConfiavel, e)
 			}

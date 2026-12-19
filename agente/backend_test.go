@@ -137,6 +137,8 @@ func TestVerificarSenhaIdaEVoltaPreservaOsErrosDaConta(t *testing.T) {
 	}
 }
 
+const sessaoConvFalsa = "aaaaaaaa-0000-4000-8000-000000000001"
+
 // convFalsa e um conversaBackend minimo para as regras puras.
 type convFalsa struct {
 	res    backend.ResSenha
@@ -152,7 +154,7 @@ func (c convFalsa) Ticket(ctx context.Context) (string, error) {
 	if c.ticket != nil {
 		return c.ticket(ctx)
 	}
-	return "rr1.novo", nil
+	return tickets(sessaoConvFalsa), nil
 }
 func (c convFalsa) VerificarSenha(string, string) (backend.ResSenha, error) { return c.res, c.err }
 func (convFalsa) Resultado(bool)                                            {}
@@ -160,11 +162,12 @@ func (convFalsa) AssinarImpressao(string, string, int64) ([]byte, error)    { re
 
 func TestFonteBackendEntregaOTicketInicialUmaVezEDepoisPedeAoPrograma(t *testing.T) {
 	var pedidos atomic.Int32
-	f := &fonteBackend{primeiro: "rr1.inicial", conv: convFalsa{ticket: func(context.Context) (string, error) {
+	inicial, renovado := tickets(sessaoConvFalsa), tickets(strings.ToUpper(sessaoConvFalsa))
+	f := &fonteBackend{sessao: sessaoConvFalsa, primeiro: inicial, conv: convFalsa{ticket: func(context.Context) (string, error) {
 		pedidos.Add(1)
-		return "rr1.renovado", nil
+		return renovado, nil
 	}}}
-	for _, want := range []string{"rr1.inicial", "rr1.renovado", "rr1.renovado"} {
+	for _, want := range []string{inicial, renovado, renovado} {
 		got, err := f.Proximo(context.Background())
 		if err != nil || got != want {
 			t.Fatalf("ticket: %q %v, queria %q", got, err, want)
@@ -172,6 +175,61 @@ func TestFonteBackendEntregaOTicketInicialUmaVezEDepoisPedeAoPrograma(t *testing
 	}
 	if pedidos.Load() != 2 {
 		t.Fatalf("o programa deveria ser consultado so a partir do segundo: %d", pedidos.Load())
+	}
+}
+
+// I4: o ticket (inicial ou novo) de outra sessao, ou de forma que nao deixa ler o sid, nunca chega a ser usado.
+func TestFonteBackendRecusaTicketDeOutraSessaoOuMalFormado(t *testing.T) {
+	outra := tickets("bbbbbbbb-0000-4000-8000-000000000002")
+	casos := []struct {
+		nome    string
+		sessao  string
+		inicial string
+		novo    string
+	}{
+		{"inicial de outra sessao", sessaoConvFalsa, outra, ""},
+		{"inicial mal formado", sessaoConvFalsa, "rr1.inicial", ""},
+		{"novo de outra sessao", sessaoConvFalsa, "", outra},
+		{"novo mal formado", sessaoConvFalsa, "", "rr1.novo"},
+		{"sem sessao assinada", "", tickets(sessaoConvFalsa), ""},
+	}
+	for _, c := range casos {
+		f := &fonteBackend{sessao: c.sessao, primeiro: c.inicial, conv: convFalsa{ticket: func(context.Context) (string, error) { return c.novo, nil }}}
+		if got, err := f.Proximo(context.Background()); err == nil || got != "" {
+			t.Errorf("%s: deveria recusar, veio %q %v", c.nome, got, err)
+		}
+	}
+}
+
+// M7: sessao criada depois do cancelamento e fechada na hora (a oferta chegou no meio do fechamento).
+func TestExecutarBackendFechaSessaoCriadaDepoisDoCancelamento(t *testing.T) {
+	prog, ctl := make(chan struct{}), make(chan struct{})
+	ctx, cancelar := context.WithCancel(context.Background())
+	defer cancelar()
+	s := sessaoTeste(ambienteTeste(nil, nil, &avisoFalso{}))
+	var atual atomic.Pointer[Sessao]
+	var amb ambiente
+	amb.aoCriarSessao = func(x *Sessao) { atual.Store(x) }
+	pronta, criar := make(chan struct{}), make(chan struct{})
+	executar := func(ctx context.Context, _ config, a ambiente) {
+		close(pronta)
+		<-ctx.Done()
+		<-criar // a sessao nasce com o contexto ja cancelado
+		a.aoCriarSessao(s)
+	}
+	saida := make(chan int, 1)
+	go func() { saida <- executarBackend(ctx, config{}, amb, prog, ctl, atual.Load, executar) }()
+	<-pronta
+	close(prog)
+	time.Sleep(50 * time.Millisecond)
+	close(criar)
+	select {
+	case <-saida:
+	case <-time.After(5 * time.Second):
+		t.Fatal("executarBackend nao terminou")
+	}
+	if !s.fechada.Load() || atual.Load() != s {
+		t.Fatalf("a sessao criada apos o cancelamento deveria estar guardada e fechada (fechada=%v)", s.fechada.Load())
 	}
 }
 
@@ -241,9 +299,11 @@ func (u *uiProgramaFalsa) tem(s string) bool {
 	}
 	return false
 }
-func (u *uiProgramaFalsa) Aviso(a, c bool) {
+func (u *uiProgramaFalsa) Aviso(a, c bool) bool {
 	u.add(map[bool]string{true: "aviso:ativo", false: "aviso:fora"}[a] + map[bool]string{true: "+controle", false: ""}[c])
+	return true
 }
+func (u *uiProgramaFalsa) Vivo() bool { return true }
 func (u *uiProgramaFalsa) ConfirmarCodigo(c string) bool {
 	u.mu.Lock()
 	u.codigo = c
@@ -252,9 +312,9 @@ func (u *uiProgramaFalsa) ConfirmarCodigo(c string) bool {
 	return true
 }
 func (u *uiProgramaFalsa) ConfirmarControle() bool { u.add("confirmou-controle"); return true }
-func (u *uiProgramaFalsa) FaixaSem(loja string, _ func()) func() {
+func (u *uiProgramaFalsa) FaixaSem(loja string, _ func()) (func(), bool) {
 	u.add("faixa:" + loja)
-	return func() { u.add("faixa-fechada") }
+	return func() { u.add("faixa-fechada") }, true
 }
 func (u *uiProgramaFalsa) VerificarSenha(string, string) backend.ResSenha {
 	return backend.ResSenha{Res: backend.ResOk}
@@ -263,8 +323,10 @@ func (u *uiProgramaFalsa) Resultado(bool) {}
 func (u *uiProgramaFalsa) AssinarImpressao(string, string, int64) ([]byte, error) {
 	return []byte("assinatura"), nil
 }
-func (u *uiProgramaFalsa) Ticket(context.Context) (string, error) { return "rr1.novo", nil }
-func (u *uiProgramaFalsa) Estado(string)                          {}
+func (u *uiProgramaFalsa) Ticket(context.Context) (string, error) {
+	return tickets(sessaoConvFalsa), nil
+}
+func (u *uiProgramaFalsa) Estado(string) {}
 
 // capGradiente entrega quadros BGRA que mudam a cada chamada (VP8 real, sem tela real).
 type capGradiente struct {
@@ -305,7 +367,7 @@ func TestBackendSessaoCompletaEmLoopbackComUiFalsa(t *testing.T) {
 	defer cancelSrv()
 	servido := make(chan error, 1)
 	go func() {
-		if err := srv.Iniciar(backend.Msg{Sessao: idSessao, Ticket: "rr1.inicial.assinatura", Controle: true}); err != nil {
+		if err := srv.Iniciar(backend.Msg{Sessao: idSessao, Ticket: tickets(idSessao), Controle: true}); err != nil {
 			t.Error(err)
 		}
 		servido <- srv.Servir(ctxSrv)
@@ -334,7 +396,7 @@ func TestBackendSessaoCompletaEmLoopbackComUiFalsa(t *testing.T) {
 	if inj == nil || amb.injetor == nil || amb.ctrlAltDel == nil || amb.confirmar == nil || amb.faixaSem != nil || cfg.semSup != nil {
 		t.Fatal("sessao com aceite e controle: injetor, SendSAS e segunda pergunta; sem faixa nem senha")
 	}
-	if tk, _ := cfg.fonte.Proximo(context.Background()); tk != "rr1.inicial.assinatura" {
+	if tk, _ := cfg.fonte.Proximo(context.Background()); tk != tickets(idSessao) {
 		t.Fatalf("o ticket inicial vem do iniciar: %q", tk)
 	}
 	var atual atomic.Pointer[Sessao]

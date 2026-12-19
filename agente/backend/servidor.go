@@ -5,20 +5,31 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"log"
 	"sync"
+	"sync/atomic"
+	"time"
 )
+
+// IntervaloVivo e de quanto em quanto tempo o programa manda o "vivo" (variavel so para os testes).
+var IntervaloVivo = 2 * time.Second
 
 // Ui e o que o PROGRAMA faz a pedido do backend: tudo o que mostra algo ao dono do computador ou usa uma chave do usuario. No Windows e a janela de
 // verdade; nos testes e uma interface falsa (nenhum teste abre janela).
 type Ui interface {
-	// Aviso: indicador visivel de sessao ativa (ativo) e se mouse e teclado do tecnico estao liberados (controle).
-	Aviso(ativo, controle bool)
+	// Aviso: indicador visivel de sessao ativa (ativo) e se mouse e teclado do tecnico estao liberados (controle). Devolve true so quando a janela
+	// EXISTE (ativo) ou ja saiu (inativo); o backend nao libera nada antes desse "ok".
+	Aviso(ativo, controle bool) bool
 	// ConfirmarCodigo mostra o codigo de verificacao e bloqueia ate a resposta; so "Sim" libera.
 	ConfirmarCodigo(codigo string) bool
 	// ConfirmarControle e a segunda pergunta (liberar mouse e teclado); so "Sim" libera.
 	ConfirmarControle() bool
-	// FaixaSem mostra a faixa fixa do acesso sem supervisao; encerrar roda quando o dono clica em Encerrar. Devolve a funcao que fecha a faixa.
-	FaixaSem(loja string, encerrar func()) (fechar func())
+	// FaixaSem mostra a faixa fixa do acesso sem supervisao; encerrar roda quando o dono clica em Encerrar. Devolve a funcao que fecha a faixa e se a
+	// faixa existe de fato (ok).
+	FaixaSem(loja string, encerrar func()) (fechar func(), ok bool)
+	// Vivo roda algo na thread da interface e devolve true se ela respondeu agora (false = interface travada). O Servidor so manda o "vivo" quando
+	// isto devolve true.
+	Vivo() bool
 	// VerificarSenha confere senha e codigo do autenticador do tecnico (Argon2id local; 5 erros = 15 minutos de bloqueio).
 	VerificarSenha(senha, totp string) ResSenha
 	// Resultado avisa o servidor, assinado com a chave do computador, se a senha foi certa ou errada (melhor esforco).
@@ -41,8 +52,9 @@ type Servidor struct {
 	leitor *Leitor
 	ui     Ui
 
-	wmu sync.Mutex
-	uma sync.Once
+	wmu     sync.Mutex
+	uma     sync.Once
+	fechado atomic.Bool // Fechar ja rodou: erro de escrita depois disso e esperado, nao e falha
 
 	mu         sync.Mutex
 	fechaFaixa func()
@@ -75,10 +87,41 @@ func (s *Servidor) Encerrar() error { return s.enviar(Msg{T: TEncerrar}) }
 
 // Fechar derruba o pipe (o backend ve o fim e fecha a sessao na hora). Idempotente.
 func (s *Servidor) Fechar() {
-	s.uma.Do(func() { _ = s.rw.Close() })
+	s.uma.Do(func() {
+		s.fechado.Store(true)
+		_ = s.rw.Close()
+	})
 }
 
-func (s *Servidor) responder(m Msg) { _ = s.enviar(m) }
+// responder envia a resposta; erro de envio nao e ignorado: o pipe esta quebrado, entao registra e derruba a conversa (o backend ve o fim e fecha a sessao).
+func (s *Servidor) responder(m Msg) {
+	if err := s.enviar(m); err != nil && !s.fechado.Load() {
+		log.Printf("backend (programa): falha ao responder ao backend (%v); fechando a conversa", err)
+		s.Fechar()
+	}
+}
+
+// batimento manda o "vivo" a cada IntervaloVivo enquanto a interface responder. Sem resposta da interface nada e enviado (o backend decide).
+func (s *Servidor) batimento(pare <-chan struct{}) {
+	t := time.NewTicker(IntervaloVivo)
+	defer t.Stop()
+	for {
+		if s.ui.Vivo() {
+			if err := s.enviar(Msg{T: TVivo}); err != nil {
+				if !s.fechado.Load() {
+					log.Printf("backend (programa): falha ao enviar o vivo (%v); fechando a conversa", err)
+					s.Fechar()
+				}
+				return
+			}
+		}
+		select {
+		case <-pare:
+			return
+		case <-t.C:
+		}
+	}
+}
 
 // Servir atende o backend ate o aviso "fim" (devolve nil), o fim do pipe sem aviso (ErrFimSemAviso) ou ctx acabar (ctx.Err()). Ao sair fecha a faixa
 // que ficou aberta e o pipe.
@@ -94,6 +137,7 @@ func (s *Servidor) Servir(ctx context.Context) error {
 	}()
 	rctx, cancelar := context.WithCancel(ctx)
 	defer cancelar()
+	go s.batimento(pare)
 	defer s.Fechar()
 	defer s.fecharFaixa()
 	for {
@@ -106,15 +150,18 @@ func (s *Servidor) Servir(ctx context.Context) error {
 		}
 		switch m.T {
 		case TAviso:
-			s.ui.Aviso(m.Ativo, m.Controle)
+			// Em linha (a ordem dos avisos importa); a resposta "ok" so sai depois de a janela existir. Interface travada: o backend nao recebe o ok
+			// e encerra a sessao pelo prazo.
+			s.responder(Msg{T: TResp, ID: m.ID, Ok: s.ui.Aviso(m.Ativo, m.Controle)})
 		case TEstado:
 			s.ui.Estado(m.Texto)
 		case TFaixaSem:
 			s.fecharFaixa()
-			f := s.ui.FaixaSem(m.Loja, func() { _ = s.Encerrar() })
+			f, ok := s.ui.FaixaSem(m.Loja, func() { _ = s.Encerrar() })
 			s.mu.Lock()
 			s.fechaFaixa = f
 			s.mu.Unlock()
+			s.responder(Msg{T: TResp, ID: m.ID, Ok: ok})
 		case TFaixaFechar:
 			s.fecharFaixa()
 		case TResultadoSenha:

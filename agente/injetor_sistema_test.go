@@ -221,7 +221,8 @@ func TestInjetorSistemaFecharSoltaTudoEDepoisIgnoraEventos(t *testing.T) {
 	i.Tecla(tecla(0x2a), true) // Shift
 	i.Tecla(protocolo.Tecla{Scan: 0x38, Estendida: true}, true)
 	i.BotaoMouse(2, true)
-	i.Fechar() // aplica a fila e solta
+	esperarEventos(t, hw, 4) // anexar + 3 baixos ja aplicados (o que ainda estiver na fila ao fechar e descartado, I2)
+	i.Fechar()               // solta
 	got := hw.lista()
 	soltos := strings.Join(got, ",")
 	for _, s := range []string{"tk 2a false", "tk 38 false", "bt 2 false"} {
@@ -236,6 +237,63 @@ func TestInjetorSistemaFecharSoltaTudoEDepoisIgnoraEventos(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	if len(hw.lista()) != n {
 		t.Fatalf("depois de Fechar nada mais e injetado: %v", hw.lista())
+	}
+}
+
+// I2: ao fechar, um "baixo" que ainda esta na fila nao pode ser aplicado (ficaria preso): so o "soltar" passa.
+func TestInjetorSistemaFecharDescartaBaixoPendenteESoSoltaPassa(t *testing.T) {
+	hw := &hwSistemaFalso{area: "Default", trava: make(chan struct{})}
+	i, _ := novoInjetorDeTeste(hw, nil)
+	i.MoverAbsoluto(5, 5)       // a goroutine fica presa dentro de Injetar (trava)
+	i.Tecla(tecla(0x1e), true)  // baixo na fila
+	i.BotaoMouse(1, true)       // baixo na fila
+	i.Tecla(tecla(0x30), false) // soltar na fila: este passa
+	feito := make(chan struct{})
+	go func() { i.Fechar(); close(feito) }()
+	select {
+	case <-i.fechando:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Fechar nao sinalizou")
+	}
+	close(hw.trava)
+	select {
+	case <-feito:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Fechar nao terminou")
+	}
+	got := strings.Join(hw.lista(), ",")
+	if strings.Contains(got, "tk 1e true") || strings.Contains(got, "bt 1 true") {
+		t.Fatalf("baixo pendente nao pode ser aplicado ao fechar: %s", got)
+	}
+	if !strings.Contains(got, "tk 30 false") {
+		t.Fatalf("o soltar da fila deveria passar: %s", got)
+	}
+	for _, e := range hw.lista() {
+		if strings.HasPrefix(e, "tk ") || strings.HasPrefix(e, "bt ") {
+			if !strings.HasSuffix(e, " false") {
+				t.Fatalf("so soltar chega ao falso: %s", got)
+			}
+		}
+	}
+}
+
+// M3: ao trocar de area a pausa e reavaliada no proximo evento (o cache de 200 ms nao vale para a area nova).
+func TestInjetorSistemaTrocaDeAreaZeraOCacheDaPausa(t *testing.T) {
+	hw := &hwSistemaFalso{area: "Default"}
+	var bloq atomic.Bool
+	i, rel := novoInjetorDeTeste(hw, bloq.Load)
+	defer i.Fechar()
+	i.MoverAbsoluto(1, 1)
+	esperarEventos(t, hw, 2)
+	hw.mudarArea("Winlogon")
+	bloq.Store(true)                    // a area nova esta bloqueada, mas o cache de pausa ainda diz "nao pausada"
+	rel.avancar(150 * time.Millisecond) // vence o cache da area (100 ms) e nao o da pausa (200 ms)
+	i.MoverAbsoluto(2, 2)
+	time.Sleep(50 * time.Millisecond)
+	for _, e := range hw.lista() {
+		if e == "mv 2 2" {
+			t.Fatalf("evento da area nova passou com a pausa em cache: %v", hw.lista())
+		}
 	}
 }
 

@@ -21,13 +21,18 @@ type uiFalsa struct {
 	assinar       func() ([]byte, error)
 	ticket        func(ctx context.Context) (string, error)
 	faixaEncerrar func()
+
+	avisoResp func(ativo bool) bool // nulo = true na hora
+	faixaOk   *bool                 // nulo = true
+	vivoResp  func() bool           // nulo = true
 }
 
 // hook devolve uma copia dos ganchos (os testes os trocam enquanto goroutines do servidor ainda leem).
 func (u *uiFalsa) hook() uiFalsa {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return uiFalsa{codigoResp: u.codigoResp, controleResp: u.controleResp, senhaResp: u.senhaResp, assinar: u.assinar, ticket: u.ticket}
+	return uiFalsa{codigoResp: u.codigoResp, controleResp: u.controleResp, senhaResp: u.senhaResp, assinar: u.assinar, ticket: u.ticket,
+		avisoResp: u.avisoResp, faixaOk: u.faixaOk, vivoResp: u.vivoResp}
 }
 func (u *uiFalsa) definir(f func(u *uiFalsa)) { u.mu.Lock(); f(u); u.mu.Unlock() }
 
@@ -37,7 +42,7 @@ func (u *uiFalsa) lista() []string {
 	defer u.mu.Unlock()
 	return append([]string(nil), u.eventos...)
 }
-func (u *uiFalsa) Aviso(a, c bool) {
+func (u *uiFalsa) Aviso(a, c bool) bool {
 	if a && c {
 		u.add("aviso:ativo+controle")
 	} else if a {
@@ -45,6 +50,16 @@ func (u *uiFalsa) Aviso(a, c bool) {
 	} else {
 		u.add("aviso:fora")
 	}
+	if f := u.hook().avisoResp; f != nil {
+		return f(a)
+	}
+	return true
+}
+func (u *uiFalsa) Vivo() bool {
+	if f := u.hook().vivoResp; f != nil {
+		return f()
+	}
+	return true
 }
 func (u *uiFalsa) ConfirmarCodigo(c string) bool {
 	u.add("codigo:" + c)
@@ -60,12 +75,16 @@ func (u *uiFalsa) ConfirmarControle() bool {
 	}
 	return true
 }
-func (u *uiFalsa) FaixaSem(loja string, enc func()) func() {
+func (u *uiFalsa) FaixaSem(loja string, enc func()) (func(), bool) {
 	u.add("faixa:" + loja)
 	u.mu.Lock()
 	u.faixaEncerrar = enc
 	u.mu.Unlock()
-	return func() { u.add("faixa-fechada") }
+	ok := true
+	if p := u.hook().faixaOk; p != nil {
+		ok = *p
+	}
+	return func() { u.add("faixa-fechada") }, ok
 }
 func (u *uiFalsa) VerificarSenha(s, ct string) ResSenha {
 	u.add("senha")
@@ -106,12 +125,21 @@ type conversa struct {
 }
 
 // novaConversa liga um Cliente (backend) a um Servidor (programa) por net.Pipe, ja com o iniciar trocado.
-func novaConversa(t *testing.T) *conversa {
+func novaConversa(t *testing.T) *conversa { return novaConversaCom(t, nil, nil) }
+
+// novaConversaCom e novaConversa com a Ui e o Cliente ajustados ANTES do iniciar (prazos curtos, ganchos).
+func novaConversaCom(t *testing.T, aUi func(*uiFalsa), aCli func(*Cliente)) *conversa {
 	t.Helper()
 	a, b := net.Pipe() // a = lado do backend, b = lado do programa
 	ui := &uiFalsa{}
+	if aUi != nil {
+		aUi(ui)
+	}
 	srv := NovoServidor(b, ui)
 	cli := NovoCliente(a)
+	if aCli != nil {
+		aCli(cli)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &conversa{cli: cli, srv: srv, ui: ui, fimSrv: make(chan error, 1), cancel: cancel}
 	go func() {
@@ -395,5 +423,123 @@ func TestMensagemInvalidaDoProgramaDerrubaOBackend(t *testing.T) {
 	case <-c.cli.Fechado():
 	case <-time.After(2 * time.Second):
 		t.Fatal("mensagem invalida deveria fechar o cliente")
+	}
+}
+
+func esperarFechado(t *testing.T, cli *Cliente, msg string) {
+	t.Helper()
+	select {
+	case <-cli.Fechado():
+	case <-time.After(3 * time.Second):
+		t.Fatal(msg)
+	}
+}
+
+// I3: a resposta "ok" do aviso so existe depois de a janela existir: enquanto a Ui nao devolve, Atualizar nao volta.
+func TestAvisoSoRetornaDepoisDoOkDaJanela(t *testing.T) {
+	solta := make(chan struct{})
+	c := novaConversaCom(t, func(u *uiFalsa) { u.avisoResp = func(bool) bool { <-solta; return true } }, nil)
+	feito := make(chan struct{})
+	go func() { c.cli.Atualizar(true, false); close(feito) }()
+	select {
+	case <-feito:
+		t.Fatal("Atualizar voltou antes de a janela existir")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(solta)
+	select {
+	case <-feito:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Atualizar nao voltou depois do ok")
+	}
+	select {
+	case <-c.cli.Fechado():
+		t.Fatal("com ok nada deve fechar")
+	default:
+	}
+	if !c.cli.primeiroOk.Load() {
+		t.Fatal("o primeiro ok deveria estar registrado")
+	}
+}
+
+// I3: interface travada (nunca responde o aviso): sem ok em PrazoOk o backend fecha o pipe (e a sessao com ele) e nada passa antes do ok.
+func TestInterfaceTravadaSemOkEncerraASessaoENadaPassa(t *testing.T) {
+	trava := make(chan struct{})
+	t.Cleanup(func() { close(trava) })
+	c := novaConversaCom(t, func(u *uiFalsa) { u.avisoResp = func(bool) bool { <-trava; return true } },
+		func(cl *Cliente) { cl.PrazoOk = 100 * time.Millisecond })
+	t0 := time.Now()
+	c.cli.Atualizar(true, false)
+	esperarFechado(t, c.cli, "sem ok o pipe deveria fechar")
+	if d := time.Since(t0); d > 2*time.Second {
+		t.Fatalf("demorou demais: %v", d)
+	}
+	if c.cli.primeiroOk.Load() {
+		t.Fatal("nao houve ok")
+	}
+	if c.cli.ConfirmarCodigo("123456") || c.cli.Confirmar() {
+		t.Fatal("nada e liberado sem o primeiro ok")
+	}
+	if _, err := c.cli.VerificarSenha("x", ""); err == nil {
+		t.Fatal("senha nao pode ser conferida sem o primeiro ok")
+	}
+}
+
+// Antes do ok (aviso pedido e ainda nao confirmado) as perguntas ao dono nao passam, mesmo com o pipe vivo.
+func TestPerguntasFicamRetidasAteOPrimeiroOk(t *testing.T) {
+	solta := make(chan struct{})
+	c := novaConversaCom(t, func(u *uiFalsa) { u.avisoResp = func(bool) bool { <-solta; return true } }, nil)
+	go c.cli.Atualizar(true, false)
+	aguardarCond(t, func() bool { return c.cli.avisoPedido.Load() }, "aviso pedido")
+	if c.cli.ConfirmarCodigo("111111") {
+		t.Fatal("a pergunta nao pode passar antes do primeiro ok")
+	}
+	for _, e := range c.ui.lista() {
+		if e == "codigo:111111" {
+			t.Fatal("a pergunta nem pode chegar ao programa")
+		}
+	}
+	close(solta)
+	aguardarCond(t, func() bool { return c.cli.primeiroOk.Load() }, "primeiro ok")
+	if !c.cli.ConfirmarCodigo("222222") {
+		t.Fatal("depois do ok a pergunta passa")
+	}
+}
+
+func TestJanelaQueNaoFoiCriadaEncerraASessao(t *testing.T) {
+	c := novaConversaCom(t, func(u *uiFalsa) { u.avisoResp = func(bool) bool { return false } }, nil)
+	c.cli.Atualizar(true, false)
+	esperarFechado(t, c.cli, "aviso sem janela deveria fechar o pipe")
+	c2 := novaConversaCom(t, func(u *uiFalsa) { f := false; u.faixaOk = &f }, nil)
+	c2.cli.FaixaSem("Loja X", func() {})
+	esperarFechado(t, c2.cli, "faixa sem janela deveria fechar o pipe")
+}
+
+// I3: o "vivo" vem a cada IntervaloVivo enquanto a interface responde; sem ele em PrazoVivo o backend encerra.
+func TestVivoMantemASessaoESemVivoEncerra(t *testing.T) {
+	antes := IntervaloVivo
+	IntervaloVivo = 20 * time.Millisecond
+	t.Cleanup(func() { IntervaloVivo = antes })
+	var travada atomic.Bool
+	c := novaConversaCom(t, func(u *uiFalsa) { u.vivoResp = func() bool { return !travada.Load() } },
+		func(cl *Cliente) { cl.PrazoVivo = 250 * time.Millisecond })
+	time.Sleep(700 * time.Millisecond) // bem mais que PrazoVivo: so o "vivo" segura a sessao
+	select {
+	case <-c.cli.Fechado():
+		t.Fatal("com vivo regular o backend nao pode encerrar")
+	default:
+	}
+	travada.Store(true) // a thread da interface travou: o programa para de mandar o vivo
+	esperarFechado(t, c.cli, "sem vivo o backend deveria encerrar a sessao")
+}
+
+// Erro de envio nao e ignorado: se a resposta nao sai (pipe quebrado), o programa derruba a conversa.
+func TestFalhaAoResponderFechaAConversa(t *testing.T) {
+	a, b := net.Pipe()
+	a.Close() // o outro lado sumiu: toda escrita falha
+	srv := NovoServidor(b, &uiFalsa{})
+	srv.responder(Msg{T: TResp, ID: 1, Ok: true})
+	if !srv.fechado.Load() {
+		t.Fatal("a falha ao responder deveria fechar a conversa")
 	}
 }

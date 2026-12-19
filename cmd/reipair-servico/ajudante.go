@@ -16,9 +16,11 @@ import (
 	"github.com/kardianos/service"
 
 	"github.com/reipair/reipair-remoto/agente/ajudante"
+	"github.com/reipair/reipair-remoto/agente/permanente/canal"
 	"github.com/reipair/reipair-remoto/agente/permanente/lancador"
 	"github.com/reipair/reipair-remoto/agente/permanente/seguro"
 	"github.com/reipair/reipair-remoto/agente/permanente/servico"
+	"github.com/reipair/reipair-remoto/agente/permanente/servidor"
 )
 
 // Servico do AJUDANTE DA TELA SEGURA (0.6.0): "ReiPairRemotoAjudante", automatico, conta LocalSystem. Ele so mantem, na sessao do console, o processo
@@ -32,7 +34,7 @@ func configServicoAjudante() *service.Config {
 	return &service.Config{
 		Name:        nomeServicoAjudante,
 		DisplayName: "ReiPair Remoto (ajudante da tela segura)",
-		Description: "Permite ao tecnico autorizado acompanhar e clicar nas telas de permissao do Windows (UAC, Seguranca do Windows) durante uma sessao ja aceita. Sem sessao aceita nao faz nada.",
+		Description: "Porteiro do ReiPair Remoto: so quando o programa do usuario apresenta um pedido assinado e aceito, inicia o acesso remoto de UMA conexao (que pode acompanhar as telas de permissao do Windows, como o UAC). Sem sessao aceita nao faz nada.",
 		Executable:  exe,
 		Arguments:   []string{"executar-ajudante"},
 		Option: service.KeyValue{
@@ -42,6 +44,26 @@ func configServicoAjudante() *service.Config {
 			"OnFailureResetPeriod":   3600,
 		},
 	}
+}
+
+// computadorDoUsuario devolve o id de computador VINCULADO ao usuario (ajudante.json, gravado por comando elevado; leitura estrita de dono e ACL). Sem vinculo, erro.
+func computadorDoUsuario(sid string) (string, error) {
+	pasta, err := seguro.PastaDeDados()
+	if err != nil {
+		return "", err
+	}
+	if err := seguro.VerificarPasta(pasta); err != nil {
+		return "", fmt.Errorf("pasta de dados nao confiavel: %w", err)
+	}
+	dados, err := (seguro.Arquivos{Estrito: true}).Ler(filepath.Join(pasta, ajudante.NomeArquivoVinculos))
+	if err != nil {
+		return "", fmt.Errorf("vinculo do ajudante ausente ou nao confiavel (rode: reipair-servico vincular-ajudante): %w", err)
+	}
+	v, err := ajudante.LerVinculos(dados)
+	if err != nil {
+		return "", err
+	}
+	return v.Computador(sid)
 }
 
 // integridadeAjudante: pasta de instalacao, este exe e o programa que sera lancado como SYSTEM (dono SY/BA/TrustedInstaller, ninguem mais escreve).
@@ -78,13 +100,30 @@ func (p *programaAjudante) Start(service.Service) error {
 	if err := conferir(); err != nil {
 		return fmt.Errorf("instalacao nao confiavel, o ajudante nao inicia: %w", err)
 	}
-	sup := &servico.SupervisorAjudante{Lancador: lancador.Windows{}, DirInstalacao: dir, Exe: programa, ConferirIntegridade: conferir, Log: log.Printf}
+	// 0.7: o servico e o PORTEIRO do backend SYSTEM por conexao (o supervisor do ajudante antigo continua no codigo, mas nao e mais usado aqui).
+	porteiro := &servico.Porteiro{
+		Lancador: lancador.Windows{}, DirInstalacao: dir, Exe: programa, ConferirIntegridade: conferir, Log: log.Printf,
+		AbrirPorteiro: func(sid string) (servico.PipeLocal, error) {
+			return canal.NovoPipeReutilizavel(servico.NomePipePorteiro, sid)
+		},
+		AbrirControle: func() (servico.CanalLocal, error) {
+			nome, err := canal.NovoNome()
+			if err != nil {
+				return nil, err
+			}
+			return canal.NovoPipe(nome, "") // so SYSTEM: o backend e SYSTEM
+		},
+		NomePipePrograma: canal.NovoNome,
+		ConferirCliente:  conferirClientePorteiro(programa),
+		Autorizador:      &ajudante.Autorizador{Publicas: servidor.Publicas, Folga: ajudante.FolgaLancamento, Duracao: ajudante.DuracaoMaximaBackend},
+		Computador:       computadorDoUsuario,
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p.mu.Lock()
 	p.cancel, p.feito = cancel, make(chan struct{})
 	feito := p.feito
 	p.mu.Unlock()
-	go func() { defer close(feito); sup.Rodar(ctx, 2*time.Second) }()
+	go func() { defer close(feito); porteiro.Rodar(ctx, 2*time.Second) }()
 	return nil
 }
 

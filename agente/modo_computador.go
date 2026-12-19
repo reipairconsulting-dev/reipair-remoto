@@ -22,7 +22,7 @@ import (
 // servidor e, quando chega um pedido ASSINADO pelo servidor, pergunta Aceitar/Recusar com a loja e o tecnico conferidos. Aceitou: entra na sessao ja
 // existente (WebRTC, codigo de verificacao, liberado, video) com as travas de sempre (faixa de aviso, controle numa segunda pergunta).
 
-const versaoPrograma = "0.6.1"
+const versaoPrograma = "0.7.0"
 
 // telaPrincipal e a janela do programa (Win32 no Windows; console nos testes e fora dele).
 type telaPrincipal interface {
@@ -178,7 +178,26 @@ func rodarComputador(c config) {
 	}
 	var pedidoAtual atomic.Pointer[servidor.Pedido]
 	at.AntesDeIniciar = func(p servidor.Pedido) { pp := p; pedidoAtual.Store(&pp) }
+	// 0.7: primeiro tenta o backend SYSTEM por conexao (pelo porteiro do servico); se o porteiro ou o backend falharem antes do "pronto" (copia portatil,
+	// servico parado, instalacao nao confiavel), a sessao roda local como na 0.6 (plano B).
+	tentarBackend := func(sessao, ticket string, controle, semSup bool, loja string) bool {
+		ped := pedidoAtual.Load()
+		if ped == nil {
+			return false
+		}
+		ui := &uiPrograma{novoAviso: novoAviso, tela: tela, ss: ss, comp: comp, chave: chave, sessao: sessao, ctx: ctx}
+		tela.Estado("Sessão em andamento. Uma faixa de aviso fica no topo da tela.")
+		usou := iniciarSessaoComBackend(ctx, abridorBackendReal(), paramsBackend{Pedido: *ped, Sessao: sessao, Ticket: ticket, Controle: controle,
+			SemSup: semSup, Loja: loja, TOTP: semSup && ss.TOTPAtivo()}, ui)
+		if usou {
+			tela.Estado("Pronto: o técnico pode pedir acesso com o ID acima.")
+		}
+		return usou
+	}
 	at.IniciarSemSup = func(sessao, ticket string, controle bool, loja string) {
+		if tentarBackend(sessao, ticket, controle, true, loja) {
+			return
+		}
 		cfg := base
 		cfg.entrada = controle
 		cfg.sessaoUnica = true
@@ -210,6 +229,9 @@ func rodarComputador(c config) {
 		tela.Estado("Pronto: o técnico pode pedir acesso com o ID acima.")
 	}
 	at.Iniciar = func(sessao, ticket string, controle bool) {
+		if tentarBackend(sessao, ticket, controle, false, "") {
+			return
+		}
 		cfg := base
 		cfg.entrada = controle
 		cfg.sessaoUnica = true

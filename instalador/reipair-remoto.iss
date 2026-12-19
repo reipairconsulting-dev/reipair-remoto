@@ -1,4 +1,4 @@
-; Instalador COMPLETO do ReiPair Remoto 0.6.1 (programa com janela + servico do AJUDANTE DA TELA SEGURA). Arquivo so ASCII de proposito.
+; Instalador COMPLETO do ReiPair Remoto 0.7.0 (programa com janela + servico PORTEIRO do backend SYSTEM por conexao). Arquivo so ASCII de proposito.
 ; Ferramenta: Inno Setup 6 (licenca permissiva; ver LICENCAS-TERCEIROS.md). NAO instalado neste computador: compilar so depois de instalar o ISCC.
 ;
 ; Compilar (depois de gerar dist\ReiPairRemoto.exe e dist\reipair-servico.exe):
@@ -18,7 +18,7 @@
 ; Sem assinatura de codigo: o Windows mostra o aviso do SmartScreen.
 
 #define NomeApp "ReiPair Remoto"
-#define Versao "0.6.1"
+#define Versao "0.7.0"
 #define Regra "ReiPair Remoto"
 
 [Setup]

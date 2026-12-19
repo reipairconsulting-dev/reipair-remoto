@@ -92,15 +92,27 @@ func (a *anexadorDesktop) Anexar() error { return a.anexar(false) }
 func (a *anexadorDesktop) AnexarPadrao() error { return a.anexar(true) }
 
 func (a *anexadorDesktop) anexar(padrao bool) error {
+	return a.anexarCom(func(nome string) bool {
+		// O ajudante e SYSTEM: so se prende a area SEGURA (Winlogon) ou ao protetor de tela. Na area comum ("Default") ele NAO anexa, nao captura e nao injeta.
+		return desktopPermitidoAoAjudante(nome) || (padrao && strings.EqualFold(nome, "default"))
+	}, "desktop de entrada nao e a tela segura: o ajudante nao anexa ao desktop comum")
+}
+
+// AnexarBackend prende a thread a area de entrada atual para o BACKEND SYSTEM por conexao (0.7): lista fechada Default, Winlogon e Screen-saver
+// (ajudante.PermitidoAoBackend). Qualquer outra area e recusada.
+func (a *anexadorDesktop) AnexarBackend() error {
+	return a.anexarCom(ajudante.PermitidoAoBackend, "desktop de entrada fora da lista do backend (Default, Winlogon, Screen-saver)")
+}
+
+func (a *anexadorDesktop) anexarCom(permite func(string) bool, recusa string) error {
 	h, err := abrirDesktopEntrada(genericAll)
 	if err != nil {
 		return errors.New("OpenInputDesktop: " + err.Error())
 	}
 	nome, errNome := nomeDoDesktop(h)
-	// O ajudante e SYSTEM: so se prende a area SEGURA (Winlogon) ou ao protetor de tela. Na area comum ("Default") ele NAO anexa, nao captura e nao injeta.
-	if errNome != nil || !(desktopPermitidoAoAjudante(nome) || (padrao && strings.EqualFold(nome, "default"))) {
+	if errNome != nil || !permite(nome) {
 		pCloseDesktop.Call(h)
-		return errors.New("desktop de entrada nao e a tela segura: o ajudante nao anexa ao desktop comum")
+		return errors.New(recusa)
 	}
 	if a.h != 0 && nome == a.nome {
 		pCloseDesktop.Call(h) // ja estamos nela

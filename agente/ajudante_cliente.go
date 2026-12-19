@@ -335,9 +335,13 @@ type seguidorDesktop struct {
 	muElev  sync.Mutex
 	elevAte time.Time // o valor em cache vale ate aqui
 	elevVal bool
-	usaAju  bool             // ultimo roteamento logado: true = ajudante por janela de administrador
-	aviso   func(est string) // manda "tela_segura" ao tecnico (protegido por mu); nulo = ninguem a avisar
-	log     func(string, ...any)
+	usaAju  bool // ultimo roteamento logado: true = ajudante por janela de administrador
+	// sistema: este e o seguidor do BACKEND SYSTEM (0.7). Nao ha ajudante: o proprio backend alcanca a tela segura, entao a maquina recebe AjudanteOK=true
+	// e a "injecao pausada" vem de bloqueada (sessao com aceite do dono e tela bloqueada) em vez da conexao com o ajudante.
+	sistema   bool
+	bloqueada func() bool
+	aviso     func(est string) // manda "tela_segura" ao tecnico (protegido por mu); nulo = ninguem a avisar
+	log       func(string, ...any)
 
 	mu        sync.Mutex
 	m         ajudante.Maquina
@@ -348,6 +352,14 @@ type seguidorDesktop struct {
 
 func novoSeguidor(observar func() ajudante.Desktop, aviso func(string)) *seguidorDesktop {
 	return &seguidorDesktop{observar: observar, aviso: aviso, log: log.Printf, agora: time.Now}
+}
+
+// novoSeguidorSistema e o seguidor do backend SYSTEM: so avisa o tecnico (tela_segura) e decide a fonte; quem captura e injeta e o proprio backend.
+// bloqueada diz se a injecao esta pausada (sessao com aceite do dono e tela bloqueada): o tecnico recebe "seguro_bloqueado" em vez de ver o mouse parado.
+func novoSeguidorSistema(observar func() ajudante.Desktop, bloqueada func() bool) *seguidorDesktop {
+	s := novoSeguidor(observar, nil)
+	s.sistema, s.bloqueada = true, bloqueada
+	return s
 }
 
 // DefinirAviso troca o destino dos avisos ao tecnico (a sessao liga quando o DataChannel abre).
@@ -453,9 +465,9 @@ func (s *seguidorDesktop) clienteElevadoSemCache() *clienteAjudante {
 func (s *seguidorDesktop) Passo() ajudante.Decisao {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	d := s.m.Passo(ajudante.Observacao{Desktop: s.observar(), AjudanteOK: s.conexao.Load().Vivo(), FalhasLocal: s.falhas})
+	d := s.m.Passo(ajudante.Observacao{Desktop: s.observar(), AjudanteOK: s.sistema || s.conexao.Load().Vivo(), FalhasLocal: s.falhas})
 	s.fonteAtiv.Store(int32(d.Fonte))
-	if d.Fonte == ajudante.FonteAjudante && s.conexao.Load().Pausada() {
+	if d.Fonte == ajudante.FonteAjudante && (s.conexao.Load().Pausada() || s.sistema && s.bloqueada != nil && s.bloqueada()) {
 		d.Aviso = protocolo.EstSeguroBloqueado // injecao pausada pelo bloqueio da sessao: o tecnico precisa saber por que o mouse nao responde
 	}
 	if d.Aviso != s.ultimoEst {

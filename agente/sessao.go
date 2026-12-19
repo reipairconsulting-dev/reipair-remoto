@@ -46,9 +46,9 @@ type Sessao struct {
 	pendentes []webrtc.ICECandidateInit
 
 	logEntrada *logLimitado
-	senhaCh    chan senhaRecebida // acesso sem supervisao: tentativas de senha vindas do DataChannel
+	senhaCh    chan senhaRecebida      // acesso sem supervisao: tentativas de senha vindas do DataChannel
 	atestadoCh chan protocolo.Mensagem // acesso sem supervisao: atestado do tecnico (impressao DTLS assinada pelo servidor)
-	fechaFaixa func()             // acesso sem supervisao: fecha a faixa "Loja X esta acessando este computador"
+	fechaFaixa func()                  // acesso sem supervisao: fecha a faixa "Loja X esta acessando este computador"
 
 	avisoMu    sync.Mutex // serializa o aviso visivel contra Fechar
 	mu         sync.Mutex // protege capRodando e limites
@@ -282,7 +282,12 @@ func (s *Sessao) tratarMensagem(dados []byte, responder func(string)) {
 		return
 	}
 	if m.T == protocolo.CtrlAltDel {
-		// Mesma regra da entrada: so com o controle liberado. Quem executa e o ajudante do servico (SendSAS); sem ele, nada acontece (registrado).
+		// Mesma regra da entrada: so com o controle liberado. No backend SYSTEM (0.7) quem executa e o proprio backend (SendSAS, via amb.ctrlAltDel); no
+		// programa, o ajudante do servico; sem nenhum dos dois, nada acontece (registrado).
+		if f := s.amb.ctrlAltDel; f != nil {
+			f()
+			return
+		}
 		if seg := s.amb.seguidor; seg == nil || !seg.conexao.Load().CtrlAltDel() {
 			s.logEntrada.Printf("Ctrl+Alt+Del pedido, mas o ajudante do servico nao esta disponivel")
 		}

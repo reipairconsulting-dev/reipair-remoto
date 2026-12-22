@@ -51,6 +51,11 @@ const (
 	TTicket            = "ticket"             // -> resp{ticket}
 	TEstado            = "estado"             // {texto}
 	TFim               = "fim"                //
+	TDadosAbrir        = "dados_abrir"        // o tecnico ganhou o controle: o programa liga copiar, colar e arquivos
+	TDadosFechar       = "dados_fechar"       //
+
+	// Nos dois sentidos: um quadro do canal "dados" (agente/dados), repassado sem o backend olhar o conteudo.
+	TDados = "dados" // {bin, d: base64}
 
 	// Programa -> backend.
 	TEncerrar = "encerrar"
@@ -118,6 +123,10 @@ type Msg struct {
 	Ate      int64  `json:"ate,omitempty"`
 	Sig      string `json:"sig,omitempty"`
 
+	// dados
+	Bin bool   `json:"bin,omitempty"`
+	D   string `json:"d,omitempty"`
+
 	// recusado / erro / resp com falha
 	Erro string `json:"erro,omitempty"`
 }
@@ -139,6 +148,7 @@ const (
 	maxTicket = 4 << 10
 	maxCarga  = 6 << 10
 	maxTexto  = 400
+	maxDados  = 6 << 10 // base64 do maior quadro (4 KiB e o id)
 )
 
 // tiposConhecidos: o que Decodificar aceita. Quem usa decide a direcao (por exemplo, o servidor do programa ignora "ola").
@@ -146,7 +156,7 @@ var tiposConhecidos = map[string]bool{
 	TOla: true, TPronto: true, TRecusado: true, TConfig: true, TErro: true, TIniciar: true,
 	TAviso: true, TConfirmarCodigo: true, TConfirmarControle: true, TFaixaSem: true, TFaixaFechar: true,
 	TVerificarSenha: true, TResultadoSenha: true, TAssinarImpressao: true, TTicket: true, TEstado: true, TFim: true,
-	TEncerrar: true, TVivo: true, TResp: true,
+	TEncerrar: true, TVivo: true, TResp: true, TDadosAbrir: true, TDadosFechar: true, TDados: true,
 }
 
 // EhPedido diz se o tipo e um pedido que espera resposta (leva id).
@@ -186,7 +196,7 @@ func (m Msg) Validar() error {
 	}
 	switch {
 	case len(m.Ticket) > maxTicket, len(m.Carga) > maxCarga, len(m.Sessao) > 64, len(m.Loja) > 120, len(m.Codigo) > 32,
-		len(m.Imp) > 200, len(m.Texto) > maxTexto, len(m.Erro) > maxTexto, len(m.Sig) > 512, len(m.S) > 512, len(m.CT) > 64, len(m.Res) > 16:
+		len(m.Imp) > 200, len(m.Texto) > maxTexto, len(m.Erro) > maxTexto, len(m.Sig) > 512, len(m.S) > 512, len(m.CT) > 64, len(m.Res) > 16, len(m.D) > maxDados:
 		return fmt.Errorf("%w: tamanho", ErrCampo)
 	case m.Pipe != "" && !reNomePipe.MatchString(m.Pipe):
 		return fmt.Errorf("%w: nome de pipe", ErrCampo)
@@ -224,6 +234,10 @@ func (m Msg) Validar() error {
 	case TFaixaSem:
 		if m.Loja == "" || m.ID == 0 {
 			return fmt.Errorf("%w: faixa_sem sem loja ou sem id", ErrCampo)
+		}
+	case TDados:
+		if m.D == "" {
+			return fmt.Errorf("%w: dados vazio", ErrCampo)
 		}
 	case TResp:
 		if m.ID == 0 {

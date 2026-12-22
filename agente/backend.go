@@ -104,6 +104,7 @@ type conversaBackend interface {
 	VerificarSenha(senha, totp string) (backend.ResSenha, error)
 	Resultado(correta bool)
 	AssinarImpressao(sessao, imp string, car int64) ([]byte, error)
+	Dados(enviar func(binario bool, quadro []byte) error) backend.Dados
 }
 
 // fonteBackend entrega o ticket inicial (que o programa mandou pelo pipe) na primeira conexao e, nas seguintes, pede ticket novo ao programa.
@@ -225,6 +226,7 @@ func montarSessaoBackend(base config, conv conversaBackend, plano planoBackend, 
 		inj = novoInjetorSistema(hw.Sistema, pausada)
 		amb.injetor = inj
 		amb.ctrlAltDel = inj.CtrlAltDel
+		amb.dados = func(enviar func(bool, []byte) error) canalDados { return conv.Dados(enviar) }
 		if !plano.SemSup {
 			amb.confirmar = conv.Confirmar // o controle continua sendo uma segunda pergunta (S3)
 		}

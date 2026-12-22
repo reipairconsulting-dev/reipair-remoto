@@ -67,8 +67,9 @@ type Cliente struct {
 	uma     sync.Once
 
 	mu         sync.Mutex
-	aoEncerrar func() // chamado quando o programa manda "encerrar" (botao Encerrar da faixa)
-	encFaixa   func() // o encerrar entregue a FaixaSem; tem preferencia sobre aoEncerrar
+	aoEncerrar func()                            // chamado quando o programa manda "encerrar" (botao Encerrar da faixa)
+	dados      func(binario bool, quadro []byte) // entrega ao tecnico um quadro vindo do programa
+	encFaixa   func()                            // o encerrar entregue a FaixaSem; tem preferencia sobre aoEncerrar
 }
 
 // NovoCliente envolve o pipe ja conectado. Nada e lido ate LerIniciar.
@@ -135,6 +136,13 @@ func (c *Cliente) laco() {
 				c.vivoT.Reset(c.PrazoVivo)
 			}
 			c.mu.Unlock()
+		case TDados:
+			c.mu.Lock()
+			f := c.dados
+			c.mu.Unlock()
+			if q, err := base64.StdEncoding.DecodeString(m.D); err == nil && f != nil {
+				f(m.Bin, q)
+			}
 		case TResp:
 			_ = c.pend.Entregar(m) // resposta a pedido que nao existe mais (prazo): descartada
 		case TEncerrar:
@@ -151,6 +159,31 @@ func (c *Cliente) laco() {
 			// Qualquer outra coisa nao e do programa para o backend: ignorada.
 		}
 	}
+}
+
+// repasseDados leva os quadros do tecnico ao programa, sem olhar o conteudo.
+type repasseDados struct{ c *Cliente }
+
+func (r repasseDados) Receber(binario bool, q []byte) {
+	if err := r.c.enviar(msgDados(binario, q)); err != nil && !errors.Is(err, ErrPipeFechado) {
+		log.Printf("backend: quadro de dados descartado: %v", err) // grande demais ou vazio
+	}
+}
+
+func (r repasseDados) Fechar() {
+	r.c.mu.Lock()
+	r.c.dados = nil
+	r.c.mu.Unlock()
+	_ = r.c.enviar(Msg{T: TDadosFechar})
+}
+
+// Dados liga copiar, colar e arquivos: quem os faz e o programa (o usuario); enviar entrega ao tecnico o que vier dele.
+func (c *Cliente) Dados(enviar func(binario bool, quadro []byte) error) Dados {
+	c.mu.Lock()
+	c.dados = func(b bool, q []byte) { _ = enviar(b, q) }
+	c.mu.Unlock()
+	_ = c.enviar(Msg{T: TDadosAbrir})
+	return repasseDados{c}
 }
 
 // Fechado fecha (dispara) quando o pipe acaba.

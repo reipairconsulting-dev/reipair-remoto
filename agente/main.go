@@ -203,6 +203,7 @@ func prepararAmbiente(c *config) (ambiente, error) {
 	if c.entrada {
 		amb.injetor = entrada.NovoSendInput()
 		amb.confirmar = confirmarControleLocal
+		amb.dados = novoCanalDados
 		log.Print("-entrada ligada: a cada sessao o dono do computador sera perguntado antes de liberar mouse e teclado")
 	}
 	if c.fonte != nil || c.computador {

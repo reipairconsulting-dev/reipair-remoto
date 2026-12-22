@@ -40,6 +40,18 @@ type Ui interface {
 	Ticket(ctx context.Context) (string, error)
 	// Estado e um texto curto de acompanhamento.
 	Estado(texto string)
+	// Dados liga copiar, colar e arquivos do usuario; enviar manda um quadro ao tecnico. Nulo = sem o recurso.
+	Dados(enviar func(binario bool, quadro []byte) error) Dados
+}
+
+// Dados recebe os quadros do canal "dados" do tecnico.
+type Dados interface {
+	Receber(binario bool, quadro []byte)
+	Fechar()
+}
+
+func msgDados(binario bool, q []byte) Msg {
+	return Msg{T: TDados, Bin: binario, D: base64.StdEncoding.EncodeToString(q)}
 }
 
 // ErrFimSemAviso: o pipe do backend acabou sem o aviso "fim" (o backend caiu). Quem serve tira a faixa e encerra a sessao.
@@ -138,6 +150,15 @@ func (s *Servidor) Servir(ctx context.Context) error {
 	rctx, cancelar := context.WithCancel(ctx)
 	defer cancelar()
 	go s.batimento(pare)
+	// So a goroutine da leitura mexe em dados. Fecha DEPOIS do pipe (defer anterior ao dele): um envio preso na escrita ja se soltou.
+	var dados Dados
+	fecharDados := func() {
+		if dados != nil {
+			dados.Fechar()
+			dados = nil
+		}
+	}
+	defer fecharDados()
 	defer s.Fechar()
 	defer s.fecharFaixa()
 	for {
@@ -199,6 +220,15 @@ func (s *Servidor) Servir(ctx context.Context) error {
 				}
 				s.responder(Msg{T: TResp, ID: id, Ticket: t})
 			}(m.ID)
+		case TDadosAbrir:
+			fecharDados()
+			dados = s.ui.Dados(func(binario bool, q []byte) error { return s.enviar(msgDados(binario, q)) })
+		case TDadosFechar:
+			fecharDados()
+		case TDados:
+			if q, err := base64.StdEncoding.DecodeString(m.D); err == nil && dados != nil {
+				dados.Receber(m.Bin, q)
+			}
 		case TFim:
 			return nil
 		default:

@@ -159,6 +159,7 @@ func (c convFalsa) Ticket(ctx context.Context) (string, error) {
 func (c convFalsa) VerificarSenha(string, string) (backend.ResSenha, error) { return c.res, c.err }
 func (convFalsa) Resultado(bool)                                            {}
 func (convFalsa) AssinarImpressao(string, string, int64) ([]byte, error)    { return []byte("sig"), nil }
+func (convFalsa) Dados(func(bool, []byte) error) backend.Dados              { return nil }
 
 func TestFonteBackendEntregaOTicketInicialUmaVezEDepoisPedeAoPrograma(t *testing.T) {
 	var pedidos atomic.Int32
@@ -326,7 +327,22 @@ func (u *uiProgramaFalsa) AssinarImpressao(string, string, int64) ([]byte, error
 func (u *uiProgramaFalsa) Ticket(context.Context) (string, error) {
 	return tickets(sessaoConvFalsa), nil
 }
-func (u *uiProgramaFalsa) Estado(string) {}
+func (u *uiProgramaFalsa) Estado(string)                                {}
+func (u *uiProgramaFalsa) Dados(enviar func(bool, []byte) error) backend.Dados {
+	if !u.tem("confirmou-controle") {
+		u.add("dados-antes-do-controle")
+	}
+	_ = enviar(false, []byte("ola"))
+	return ecoDados{u, enviar}
+}
+
+type ecoDados struct {
+	u      *uiProgramaFalsa
+	enviar func(bool, []byte) error
+}
+
+func (e ecoDados) Receber(b bool, q []byte) { _ = e.enviar(b, q) }
+func (e ecoDados) Fechar()                  { e.u.add("dados-fechado") }
 
 // capGradiente entrega quadros BGRA que mudam a cada chamada (VP8 real, sem tela real).
 type capGradiente struct {
@@ -416,6 +432,17 @@ func TestBackendSessaoCompletaEmLoopbackComUiFalsa(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dcDados, err := tec.CreateDataChannel("dados", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doPrograma := make(chan string, 8)
+	dcDados.OnMessage(func(m webrtc.DataChannelMessage) {
+		if m.IsString {
+			_ = dcDados.Send([]byte("bloco"))
+		}
+		doPrograma <- string(m.Data)
+	})
 	var recebidos sync.Mutex
 	var msgs []protocolo.Mensagem
 	dc.OnMessage(func(m webrtc.DataChannelMessage) {
@@ -550,6 +577,20 @@ func TestBackendSessaoCompletaEmLoopbackComUiFalsa(t *testing.T) {
 		}
 		return false
 	}, "tecla injetada pelo backend")
+	// Copiar, colar e arquivos: tecnico -> WebRTC -> backend -> pipe -> programa e de volta, so depois da segunda pergunta.
+	for _, quer := range []string{"ola", "bloco"} {
+		select {
+		case s := <-doPrograma:
+			if s != quer {
+				t.Fatalf("canal de dados: %q, queria %q", s, quer)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("canal de dados: %q nao chegou", quer)
+		}
+	}
+	if ui.tem("dados-antes-do-controle") {
+		t.Fatal("o canal de dados abriu antes de o dono liberar o controle")
+	}
 	// Sem o aviso inicial "aviso:ativo" antes do controle o dono nao saberia da sessao.
 	if !ui.tem("aviso:ativo") {
 		t.Fatal("o aviso de sessao ativa deveria ter subido")
@@ -574,6 +615,7 @@ func TestBackendSessaoCompletaEmLoopbackComUiFalsa(t *testing.T) {
 	if !sessao.fechada.Load() {
 		t.Fatal("o pipe do programa fechou: a sessao tinha de fechar")
 	}
+	esperarCond(t, func() bool { return ui.tem("dados-fechado") }, "canal de dados fechado com a sessao")
 	select {
 	case err := <-servido:
 		if err == nil {

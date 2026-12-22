@@ -165,3 +165,11 @@ func (u *uiPrograma) Ticket(ctx context.Context) (string, error) {
 	return u.comp.TicketSessao(ctx, u.sessao)
 }
 func (u *uiPrograma) Estado(texto string) { u.tela.Estado(texto) }
+
+// Dados: copiar, colar e arquivos rodam aqui, como o usuario; o backend SYSTEM so repassa os quadros.
+func (u *uiPrograma) Dados(enviar func(binario bool, quadro []byte) error) backend.Dados {
+	if d := novoCanalDados(enviar); d != nil {
+		return d
+	}
+	return nil
+}

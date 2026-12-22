@@ -43,6 +43,15 @@ type ambiente struct {
 	ctrlAltDel func()
 	// aoCriarSessao roda toda vez que rodar() cria uma Sessao (o backend guarda a corrente para fecha-la na hora se o pipe com o programa cair).
 	aoCriarSessao func(*Sessao)
+	// dados abre copiar, colar e arquivos (0.8.0) quando o tecnico tem o controle; enviar manda um quadro ao tecnico. Nulo = recurso desligado. No programa e
+	// a area de transferencia do usuario; no backend SYSTEM e so um repasse ao programa.
+	dados func(enviar func(binario bool, quadro []byte) error) canalDados
+}
+
+// canalDados recebe os quadros do DataChannel "dados" (agente/dados) enquanto o tecnico tiver o controle.
+type canalDados interface {
+	Receber(binario bool, quadro []byte)
+	Fechar()
 }
 
 // semAviso e o indicador nulo (testes e plataformas sem janela).

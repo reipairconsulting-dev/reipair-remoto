@@ -15,6 +15,7 @@ import (
 	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 
+	"github.com/reipair/reipair-remoto/agente/dados"
 	"github.com/reipair/reipair-remoto/agente/entrada"
 	"github.com/reipair/reipair-remoto/protocolo"
 )
@@ -49,6 +50,9 @@ type Sessao struct {
 	logEntrada *logLimitado
 	senhaCh    chan senhaRecebida      // acesso sem supervisao: tentativas de senha vindas do DataChannel
 	atestadoCh chan protocolo.Mensagem // acesso sem supervisao: atestado do tecnico (impressao DTLS assinada pelo servidor)
+	dadosMu    sync.Mutex              // protege dcDados e dados
+	dcDados    *webrtc.DataChannel     // canal "dados" do tecnico, ja aberto
+	dados      canalDados              // copiar, colar e arquivos; so existe com o controle liberado
 	fechaFaixa func()                  // acesso sem supervisao: fecha a faixa "Loja X esta acessando este computador"
 
 	avisoMu    sync.Mutex // serializa o aviso visivel contra Fechar
@@ -162,6 +166,10 @@ func NovaSessao(cfg config, amb ambiente, enviarWS func(any)) (*Sessao, error) {
 		s.estadoMudou(st)
 	})
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
+		if dc.Label() == dados.Canal {
+			s.aoAbrirDados(dc)
+			return
+		}
 		if dc.Label() != protocolo.CanalEntrada {
 			return
 		}
@@ -264,6 +272,64 @@ func (s *Sessao) ligarEntrada() {
 	}
 	s.avisoMu.Unlock()
 	log.Print("dono do computador LIBEROU o controle de mouse e teclado")
+	s.ligarDados()
+}
+
+// aoAbrirDados guarda o canal "dados". Ele so passa a valer quando o controle for liberado (ligarDados); antes disso tudo o que chega e descartado.
+func (s *Sessao) aoAbrirDados(dc *webrtc.DataChannel) {
+	dc.OnOpen(func() {
+		s.dadosMu.Lock()
+		if s.dcDados == nil {
+			s.dcDados = dc
+		}
+		s.dadosMu.Unlock()
+		s.ligarDados()
+	})
+	dc.OnMessage(func(m webrtc.DataChannelMessage) {
+		s.dadosMu.Lock()
+		d := s.dados
+		if s.dcDados != dc {
+			d = nil
+		}
+		s.dadosMu.Unlock()
+		if d != nil {
+			d.Receber(!m.IsString, m.Data)
+		}
+	})
+	dc.OnClose(func() {
+		s.dadosMu.Lock()
+		meu := s.dcDados == dc
+		s.dadosMu.Unlock()
+		if meu {
+			go s.fecharDados()
+		}
+	})
+}
+
+// ligarDados abre copiar, colar e arquivos quando as duas coisas ja aconteceram: canal aberto e controle liberado pelo dono (ou senha aceita).
+func (s *Sessao) ligarDados() {
+	s.dadosMu.Lock()
+	defer s.dadosMu.Unlock()
+	dc := s.dcDados
+	if s.amb.dados == nil || dc == nil || s.dados != nil || s.desp.Load() == nil || s.retido.Load() || s.fechada.Load() {
+		return
+	}
+	s.dados = s.amb.dados(func(binario bool, q []byte) error {
+		if binario {
+			return dc.Send(q)
+		}
+		return dc.SendText(string(q))
+	})
+}
+
+func (s *Sessao) fecharDados() {
+	s.dadosMu.Lock()
+	d := s.dados
+	s.dados, s.dcDados = nil, nil
+	s.dadosMu.Unlock()
+	if d != nil {
+		d.Fechar()
+	}
 }
 
 // tratarMensagem valida e aplica uma mensagem do DataChannel. responder envia
@@ -440,6 +506,7 @@ func (s *Sessao) Fechar() {
 	}
 	s.cancelar()
 	s.fecharPC()
+	s.fecharDados()
 	if seg := s.amb.seguidor; seg != nil { // o ajudante nunca sobrevive a sessao: conexao fechada, nada continua capturando
 		seg.DefinirAviso(nil)
 		seg.Encerrar()

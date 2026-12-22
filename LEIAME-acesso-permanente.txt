@@ -61,6 +61,16 @@ GERAR O INSTALADOR (nao gerado: o Inno Setup nao esta instalado neste computador
   Modo silencioso e RECUSADO de proposito (trava 10 da 2.3.65.9).
 
 =====================================================================================
+0.8.0  COPIAR, COLAR E ARQUIVOS  -  A VALIDAR NO WINDOWS REAL
+=====================================================================================
+Canal proprio ("dados", agente/dados), ligado so depois de o dono liberar o controle (ou da senha, sem supervisao). Quem le e grava e sempre o PROGRAMA, como o
+usuario do computador; o backend SYSTEM so repassa os quadros pelo pipe. Texto ate 1 MiB, arquivo ate 500 MiB, sem pastas. Arquivo recebido vai para Downloads,
+com nome limpo, sem sobrescrever e com a marca de internet do Windows (Zone.Identifier); fica copiado, pronto para colar. Texto marcado como sigiloso por
+gerenciador de senhas nao sai. Cada arquivo enviado ou recebido fica no remoto.log (nome e tamanho, nunca o conteudo).
+ROTEIRO: 1) Ctrl+C num texto do computador remoto e cole no seu; 2) copie um texto no seu e use Ctrl+V na tela remota; 3) "Enviar arquivo" e confira em Downloads;
+4) Ctrl+C em 2 arquivos no remoto e "Baixar copiados"; 5) cancele um arquivo grande e confira que nada sobrou em Downloads; 6) repita com a tela de UAC ja usada.
+
+=====================================================================================
 0.7.0  BACKEND SYSTEM POR CONEXAO (modelo AnyDesk)  -  A VALIDAR NO WINDOWS REAL
 =====================================================================================
 O QUE MUDOU: a cada sessao aceita, o servico ("ReiPairRemotoAjudante", agora PORTEIRO) lanca UM "ReiPairRemoto.exe -backend -canal=<nome>" como SYSTEM na

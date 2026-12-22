@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -115,6 +117,19 @@ func (u *uiFalsa) Ticket(ctx context.Context) (string, error) {
 	return "rr1.novo.ticket", nil
 }
 func (u *uiFalsa) Estado(t string) { u.add("estado:" + t) }
+
+// dadosEco devolve ao tecnico, com um prefixo, cada quadro que recebe.
+type dadosEco struct {
+	u      *uiFalsa
+	enviar func(bool, []byte) error
+}
+
+func (d dadosEco) Receber(b bool, q []byte) { _ = d.enviar(b, append([]byte("eco:"), q...)) }
+func (d dadosEco) Fechar()                  { d.u.add("dados-fechado") }
+func (u *uiFalsa) Dados(enviar func(bool, []byte) error) Dados {
+	u.add("dados-aberto")
+	return dadosEco{u, enviar}
+}
 
 type conversa struct {
 	cli    *Cliente
@@ -542,4 +557,38 @@ func TestFalhaAoResponderFechaAConversa(t *testing.T) {
 	if !srv.fechado.Load() {
 		t.Fatal("a falha ao responder deveria fechar a conversa")
 	}
+}
+
+// Copiar, colar e arquivos (0.8.0): o backend so repassa os quadros, na ordem e sem mudar; fechar chega ao programa.
+func TestDadosVaoEVoltamPeloProgramaSemMudar(t *testing.T) {
+	c := novaConversa(t)
+	type q struct {
+		b bool
+		s string
+	}
+	ch := make(chan q, 8)
+	d := c.cli.Dados(func(b bool, x []byte) error { ch <- q{b, string(x)}; return nil })
+	grande := strings.Repeat("\x00\xff", 2050) // 4100 bytes: o maior quadro do canal
+	d.Receber(false, []byte(`{"t":"ini"}`))
+	d.Receber(true, []byte(grande))
+	for _, quer := range []q{{false, `eco:{"t":"ini"}`}, {true, "eco:" + grande}} {
+		select {
+		case r := <-ch:
+			if r != quer {
+				t.Fatalf("quadro mudou: binario=%v tamanho=%d", r.b, len(r.s))
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("quadro nao voltou")
+		}
+	}
+	d.Fechar()
+	aguardarCond(t, func() bool { return slices.Contains(c.ui.lista(), "dados-fechado") }, "fechar os dados")
+}
+
+func TestDadosFechamQuandoAConversaAcaba(t *testing.T) {
+	c := novaConversa(t)
+	c.cli.Dados(func(bool, []byte) error { return nil })
+	aguardarCond(t, func() bool { return slices.Contains(c.ui.lista(), "dados-aberto") }, "abrir os dados")
+	c.cli.Fechar()
+	aguardarCond(t, func() bool { return slices.Contains(c.ui.lista(), "dados-fechado") }, "fechar os dados")
 }

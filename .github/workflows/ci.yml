@@ -24,17 +24,17 @@ jobs:
           node-version: "22"
       - name: go vet (pacotes sem cgo)
         run: |
-          go vet ./agente/taxa ./agente/imagem ./agente/entrada ./sinal ./pagina ./scripts/...
+          go vet ./agente/taxa ./agente/imagem ./agente/entrada ./agente/dados ./sinal ./pagina ./scripts/...
           (cd protocolo && go vet ./...)
       - name: go test (pacotes sem cgo)
         run: |
-          go test ./agente/taxa ./agente/imagem ./agente/entrada ./sinal ./scripts/...
+          go test ./agente/taxa ./agente/imagem ./agente/entrada ./agente/dados ./sinal ./scripts/...
           (cd protocolo && go test ./...)
       - name: go test -race (detector de corrida precisa de cgo; o gcc ja vem no runner)
         env:
           CGO_ENABLED: "1"
         run: |
-          go test -race ./agente/taxa ./agente/imagem ./agente/entrada ./sinal ./scripts/...
+          go test -race ./agente/taxa ./agente/imagem ./agente/entrada ./agente/dados ./sinal ./scripts/...
           (cd protocolo && go test -race ./...)
       - name: Gate de licencas e dominio puro
         run: go run ./scripts/fitness todas

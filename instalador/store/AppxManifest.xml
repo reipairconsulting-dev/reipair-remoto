@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pacote MSIX do ReiPair Remoto para a Microsoft Store (a Microsoft o assina de graca).
+     __IDENTIDADE__, __EDITOR__ e __EDITOR_NOME__ vem do Partner Center (Identidade do produto) e sao trocados por empacotar.ps1.
+     Sem o servico SYSTEM: a Store quase nunca aprova localSystemServices. Nesta versao o tecnico nao ve a tela de permissao de administrador (UAC). -->
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+         IgnorableNamespaces="uap rescap">
+  <Identity Name="__IDENTIDADE__" Publisher="__EDITOR__" Version="__VERSAO__.0" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>ReiPair Remoto</DisplayName>
+    <PublisherDisplayName>__EDITOR_NOME__</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="pt-BR" />
+  </Resources>
+  <Applications>
+    <Application Id="ReiPairRemoto" Executable="ReiPairRemoto.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="ReiPair Remoto" Description="O técnico da sua assistência só acessa este computador depois que você aceitar."
+                          BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

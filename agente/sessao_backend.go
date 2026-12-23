@@ -41,6 +41,8 @@ type paramsBackend struct {
 	SemSup   bool
 	Loja     string
 	TOTP     bool
+	// DefinirEspera recebe, com a sessao ja no backend, como encerra-la se ela so estiver esperando a volta do tecnico (quem decide e o backend). Nulo = nao usa.
+	DefinirEspera func(interromper func() bool)
 }
 
 // iniciarSessaoComBackend roda a sessao pelo backend e so volta quando ela acaba. Devolve false SE nem chegou a usar o backend (falha antes do "pronto" ou
@@ -88,6 +90,9 @@ func iniciarSessaoComBackend(ctx context.Context, ab abridorBackend, p paramsBac
 		return false
 	}
 	log.Print("backend: sessao em andamento pelo backend SYSTEM")
+	if p.DefinirEspera != nil {
+		p.DefinirEspera(srv.EncerrarEspera)
+	}
 	switch err := srv.Servir(ctx); err {
 	case nil:
 		log.Print("backend: sessao encerrada")

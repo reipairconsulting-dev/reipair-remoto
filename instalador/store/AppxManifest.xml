@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Pacote MSIX do ReiPair Remoto para a Microsoft Store (a Microsoft o assina de graca).
      __IDENTIDADE__, __EDITOR__ e __EDITOR_NOME__ vem do Partner Center (Identidade do produto) e sao trocados por empacotar.ps1.
+     O inicio com o Windows e a startupTask abaixo (desligada ate o dono marcar a caixa no programa); o TaskId e o mesmo de agente/pacote.go.
      Sem o servico SYSTEM: a Store quase nunca aprova localSystemServices. Nesta versao o tecnico nao ve a tela de permissao de administrador (UAC). -->
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
          xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-         IgnorableNamespaces="uap rescap">
+         IgnorableNamespaces="uap desktop rescap">
   <Identity Name="__IDENTIDADE__" Publisher="__EDITOR__" Version="__VERSAO__.0" ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>ReiPair Remoto</DisplayName>
@@ -24,6 +26,11 @@
                           BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png">
         <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
       </uap:VisualElements>
+      <Extensions>
+        <desktop:Extension Category="windows.startupTask" Executable="ReiPairRemoto.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="ReiPairRemotoInicio" Enabled="false" DisplayName="ReiPair Remoto" />
+        </desktop:Extension>
+      </Extensions>
     </Application>
   </Applications>
   <Capabilities>

@@ -15,7 +15,12 @@ const (
 
 type inicioRegistro struct{}
 
-func novoInicioAutomatico() InicioAutomatico { return inicioRegistro{} }
+func novoInicioAutomatico() InicioAutomatico {
+	if noPacote() {
+		return inicioPacote{tarefaWinRT{}} // Store: startupTask do manifesto, nada no registro
+	}
+	return inicioRegistro{}
+}
 
 func (inicioRegistro) Ligado() bool {
 	k, err := registry.OpenKey(registry.CURRENT_USER, chaveRun, registry.QUERY_VALUE)

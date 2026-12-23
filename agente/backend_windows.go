@@ -152,6 +152,7 @@ func rodarBackend(c config) int {
 			s.Fechar()
 		}
 	})
+	cli.AoEncerrarEspera(cfg.espera.Interromper)
 	codigo := executarBackend(ctx, cfg, amb, cli.Fechado(), ctlFechou, atual.Load, executarSessao)
 	if inj != nil {
 		inj.Fechar() // solta o que ficou apertado

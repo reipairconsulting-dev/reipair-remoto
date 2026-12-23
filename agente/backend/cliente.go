@@ -68,6 +68,7 @@ type Cliente struct {
 
 	mu         sync.Mutex
 	aoEncerrar func()                            // chamado quando o programa manda "encerrar" (botao Encerrar da faixa)
+	encEspera  func() bool                       // tenta encerrar a sessao que so espera a volta do tecnico
 	dados      func(binario bool, quadro []byte) // entrega ao tecnico um quadro vindo do programa
 	encFaixa   func()                            // o encerrar entregue a FaixaSem; tem preferencia sobre aoEncerrar
 }
@@ -83,6 +84,13 @@ func NovoCliente(rw io.ReadWriteCloser) *Cliente {
 func (c *Cliente) AoEncerrar(f func()) {
 	c.mu.Lock()
 	c.aoEncerrar = f
+	c.mu.Unlock()
+}
+
+// AoEncerrarEspera define quem decide o pedido "encerrar_espera" do programa: f so encerra a sessao sem tecnico conectado e devolve se ela acabou.
+func (c *Cliente) AoEncerrarEspera(f func() bool) {
+	c.mu.Lock()
+	c.encEspera = f
 	c.mu.Unlock()
 }
 
@@ -155,6 +163,11 @@ func (c *Cliente) laco() {
 			if f != nil {
 				go f()
 			}
+		case TEncerrarEspera:
+			c.mu.Lock()
+			f := c.encEspera
+			c.mu.Unlock()
+			go func(id uint64) { _ = c.enviar(Msg{T: TResp, ID: id, Ok: f != nil && f()}) }(m.ID)
 		default:
 			// Qualquer outra coisa nao e do programa para o backend: ignorada.
 		}

@@ -80,6 +80,14 @@ func esperar(ctx context.Context, d time.Duration) bool {
 // executarSessao roda a sinalizacao e a sessao WebRTC ate o fim da sessao por pedido; reconecta com espera crescente se a rede cair no meio.
 func executarSessao(ctx context.Context, cfg config, amb ambiente) {
 	defer amb.aviso.Atualizar(false, false)
+	if cfg.sessaoUnica && cfg.espera == nil {
+		cfg.espera = novaEspera(prazoVolta)
+	}
+	var acabou <-chan struct{}
+	if esp := cfg.espera; esp != nil {
+		acabou = esp.fim
+		defer esp.Descartar()
+	}
 	bo := novoBackoff(time.Second, 15*time.Second)
 	falhas := 0
 	for ctx.Err() == nil {
@@ -87,6 +95,9 @@ func executarSessao(ctx context.Context, cfg config, amb ambiente) {
 		err := rodar(cfg, amb)
 		if errors.Is(err, errSessaoTerminou) || errors.Is(err, errSessaoNegada) || errors.Is(err, errSessaoIndisp) || errors.Is(err, errTicketEsgotado) {
 			return
+		}
+		if cfg.espera != nil && cfg.espera.Acabou() {
+			return // a espera terminou com a sinalizacao fora do ar
 		}
 		if time.Since(inicio) > 30*time.Second {
 			bo.zerar()
@@ -97,8 +108,12 @@ func executarSessao(ctx context.Context, cfg config, amb ambiente) {
 		}
 		d := bo.proxima()
 		log.Printf("sinalizacao: %v (nova tentativa em %s)", err, d)
-		if !esperar(ctx, d) {
+		select {
+		case <-ctx.Done():
 			return
+		case <-acabou:
+			return
+		case <-time.After(d):
 		}
 	}
 }
@@ -124,8 +139,10 @@ func rodarComputador(c config) {
 	if !construcaoDeTeste {
 		configurarLog(pasta) // producao abre sem console (-H=windowsgui): o log vai para remoto.log (tamanho limitado)
 	}
-	tela.LiberarFirewall(liberarFirewallPeloBotao)
-	go verificarFirewallNaAbertura(pasta)
+	if !noPacote() { // o pacote da Store nao pede elevacao
+		tela.LiberarFirewall(liberarFirewallPeloBotao)
+		go verificarFirewallNaAbertura(pasta)
+	}
 	tela.Aceitos(linhasAceitos(lerAceitos(pasta)))
 	chave, err := ChaveLocal(pasta, dispositivo.CofreDPAPIUsuario{})
 	if err != nil {
@@ -182,13 +199,13 @@ func rodarComputador(c config) {
 	// servico parado, instalacao nao confiavel), a sessao roda local como na 0.6 (plano B).
 	tentarBackend := func(sessao, ticket string, controle, semSup bool, loja string) bool {
 		ped := pedidoAtual.Load()
-		if ped == nil {
+		if ped == nil || noPacote() { // o pacote da Store nao tem o servico: sessao local direto, sem procurar o porteiro
 			return false
 		}
 		ui := &uiPrograma{novoAviso: novoAviso, tela: tela, ss: ss, comp: comp, chave: chave, sessao: sessao, ctx: ctx}
 		tela.Estado("Sessão em andamento. Uma faixa de aviso fica no topo da tela.")
 		usou := iniciarSessaoComBackend(ctx, abridorBackendReal(), paramsBackend{Pedido: *ped, Sessao: sessao, Ticket: ticket, Controle: controle,
-			SemSup: semSup, Loja: loja, TOTP: semSup && ss.TOTPAtivo()}, ui)
+			SemSup: semSup, Loja: loja, TOTP: semSup && ss.TOTPAtivo(), DefinirEspera: at.DefinirEspera}, ui)
 		if usou {
 			tela.Estado("Pronto: o técnico pode pedir acesso com o ID acima.")
 		}
@@ -201,6 +218,8 @@ func rodarComputador(c config) {
 		cfg := base
 		cfg.entrada = controle
 		cfg.sessaoUnica = true
+		cfg.espera = novaEspera(prazoVolta)
+		at.DefinirEspera(cfg.espera.Interromper)
 		cfg.fonte = &fonteComputador{comp: comp, sessao: sessao, primeiro: ticket}
 		cfg.semSup = &semSupSessao{
 			Loja: loja, Verificar: ss.Verificar, TOTP: ss.TOTPAtivo(),
@@ -235,6 +254,8 @@ func rodarComputador(c config) {
 		cfg := base
 		cfg.entrada = controle
 		cfg.sessaoUnica = true
+		cfg.espera = novaEspera(prazoVolta)
+		at.DefinirEspera(cfg.espera.Interromper)
 		cfg.fonte = &fonteComputador{comp: comp, sessao: sessao, primeiro: ticket}
 		amb := amb0
 		amb.aviso = novoAviso() // um aviso novo por sessao (a faixa fecha no fim)
@@ -363,6 +384,9 @@ func (p *painelSemSup) DefinirInicio(ligar bool) error {
 // ajudante do servico (se estiver instalado) apresentando o PEDIDO ja conferido. Antes disso o pedido assinado nao sai do programa. Sem ajudante (copia portatil,
 // servico parado, falha) a sessao segue normal e o tecnico e AVISADO quando a tela segura abrir. Devolve a funcao que encerra tudo no fim da sessao.
 func prepararTelaSegura(amb *ambiente, controle bool, local entrada.Injetor, ped *servidor.Pedido) func() {
+	if noPacote() {
+		ped = nil // sem o servico nao ha ajudante a procurar; o tecnico continua avisado quando a tela segura abrir
+	}
 	return prepararTelaSeguraCom(amb, controle, local, ped, abrirCanalAjudante)
 }
 

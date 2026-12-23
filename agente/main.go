@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/signal"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -33,6 +32,7 @@ type config struct {
 	computador   bool                // modo AnyDesk (2.3.65.25): ID de 9 digitos, presenca e janela Aceitar/Recusar; e o PADRAO em producao
 	presenca     string              // endereco da presenca (so teste; em producao vem de destinos)
 	sessaoUnica  bool                // sessao por pedido: termina quando o tecnico sai de vez (e nao ha ticket novo)
+	espera       *esperaTecnico      // presenca do tecnico na sessao por pedido (executarSessao cria se faltar); nulo fora dela
 	parear       bool                // pareamento colado (2.3.65.21, obsoleto no fluxo padrao): cola os dados de conexao, consentimento local, ticket novo por conexao
 	edge         string              // base das Edge Functions (fixa em producao)
 	certificado  *webrtc.Certificate // A3: um certificado DTLS por conexao de sinalizacao (so com -ticket)
@@ -95,6 +95,9 @@ func main() {
 	flag.BoolVar(&c.ligarInicio, "ligar-inicio", false, "liga \"Iniciar junto com o Windows\" para o usuario que o executa (HKCU Run) e sai")
 	flag.BoolVar(&c.sair, "sair", false, "pede a saida limpa da instancia do ReiPair Remoto em execucao nesta sessao (usado pelo instalador) e sai")
 	flag.Parse()
+	if noPacote() && abertoPelaTarefaDeInicio() {
+		c.minimizado = true
+	}
 	if c.ajudante {
 		os.Exit(rodarAjudanteSeguro())
 	}
@@ -359,21 +362,22 @@ func rodar(c config, amb ambiente) error {
 	}()
 	log.Print("sinalizacao conectada, aguardando o tecnico")
 
-	// Sessao por pedido (modo computador): se o tecnico sai e nao volta em 20 s, a sessao acaba (o ticket e de uso unico e a Edge nega ticket novo
-	// depois de a sessao ser encerrada).
-	var saiuDeVez atomic.Bool
-	var viuTecnico bool
-	var prazoSaida *time.Timer
-	defer func() {
-		if prazoSaida != nil {
-			prazoSaida.Stop()
-		}
-	}()
+	// Sessao por pedido (modo computador): se o tecnico sai e nao volta no prazo, ou se um pedido novo chega nessa espera, a sessao acaba (espera.go).
+	esp := c.espera
+	if esp != nil {
+		go func() {
+			select {
+			case <-fim:
+			case <-esp.fim:
+				_ = ws.Close() // solta o ReadMessage
+			}
+		}()
+	}
 
 	for {
 		_, dados, err := ws.ReadMessage()
 		if err != nil {
-			if saiuDeVez.Load() {
+			if esp != nil && esp.Acabou() {
 				return errSessaoTerminou
 			}
 			return err
@@ -387,15 +391,8 @@ func rodar(c config, amb ambiente) error {
 		case protocolo.SinalErro:
 			return errRecusada
 		case protocolo.SinalPar:
-			if c.sessaoUnica && s.Presente != nil {
-				if *s.Presente {
-					viuTecnico = true
-					if prazoSaida != nil {
-						prazoSaida.Stop()
-					}
-				} else if viuTecnico {
-					prazoSaida = time.AfterFunc(20*time.Second, func() { saiuDeVez.Store(true); _ = ws.Close() })
-				}
+			if esp != nil && s.Presente != nil && *s.Presente && !esp.Presente() {
+				return errSessaoTerminou
 			}
 			// R1: o servidor so avisa saida de quem era o ocupante atual.
 			if s.Presente != nil && !*s.Presente && sessao != nil {
@@ -403,7 +400,13 @@ func rodar(c config, amb ambiente) error {
 				sessao.Fechar()
 				sessao = nil
 			}
+			if esp != nil && s.Presente != nil && !*s.Presente {
+				esp.Ausente() // so depois de fechar a conexao: quem espera nunca tem tecnico conectado
+			}
 		case protocolo.SinalOferta:
+			if esp != nil && !esp.Presente() { // so o tecnico manda oferta
+				return errSessaoTerminou
+			}
 			if sessao != nil {
 				sessao.Fechar()
 				sessao = nil

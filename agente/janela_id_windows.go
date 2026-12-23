@@ -221,7 +221,9 @@ func (j *janelaID) laco() {
 	j.filho("STATIC", "Passe este ID ao técnico. Cada pedido de acesso mostra o nome da loja e do técnico "+
 		"e só abre se você clicar em Aceitar.", ssLeft, 24, 156, 390, 54, 0, fm)
 	j.filho("BUTTON", "Copiar ID", wsTabStop|bsPushButton, 24, 218, 130, 32, idCopiar, fp)
-	j.filho("BUTTON", "Liberar no firewall", wsTabStop|bsPushButton, 164, 218, 170, 32, idLiberarFW, fp)
+	if !noPacote() {
+		j.filho("BUTTON", "Liberar no firewall", wsTabStop|bsPushButton, 164, 218, 170, 32, idLiberarFW, fp)
+	}
 	j.filho("STATIC", "Lojas que já acessaram este computador", ssLeft, 24, 266, 390, 22, 0, fp)
 	j.hAceitos = j.filho("STATIC", "Nenhuma ainda.", ssLeft, 24, 290, 390, 60, 0, fm)
 	// Acesso sem supervisao (2.3.65.25.8): senha criada neste computador, lojas autorizadas e inicio junto com o Windows.
@@ -380,7 +382,7 @@ func (j *janelaID) aoComando(id, notif uintptr) {
 			ligar := r == 1
 			go func() {
 				if err := j.cmd.DefinirInicio(ligar); err != nil {
-					j.texto(j.hSSMsg, "Não foi possível mudar o início junto com o Windows.")
+					j.texto(j.hSSMsg, mensagemErroInicio(err))
 				}
 			}()
 		}

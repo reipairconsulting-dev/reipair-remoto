@@ -209,3 +209,37 @@ func TestSessaoComBackendFechaQuandoAJanelaDoProgramaFecha(t *testing.T) {
 		t.Fatal("true")
 	}
 }
+
+// Pelo backend SYSTEM: o pedido novo chega ao Atendedor do programa, a decisao e da espera que vive no backend.
+func TestPedidoNovoEncerraAEsperaPeloBackend(t *testing.T) {
+	porteiro, _, _ := porteiroFalso(t, backend.Msg{T: backend.TPronto, PidBackend: 4242, Pipe: pipeBackendTeste})
+	esp := novaEspera(time.Hour)
+	esp.Presente()
+	ab := abridorBackend{Porteiro: porteiro, Backend: func(string, uint32) (io.ReadWriteCloser, error) {
+		a, b := net.Pipe()
+		go func() {
+			cli := backend.NovoCliente(b)
+			cli.AoEncerrarEspera(esp.Interromper)
+			if _, err := cli.LerIniciar(2 * time.Second); err != nil {
+				return
+			}
+			<-esp.fim
+			cli.Fim()
+			cli.Fechar()
+		}()
+		return a, nil
+	}}
+	interromper := make(chan func() bool, 1)
+	p := paramsTeste()
+	p.DefinirEspera = func(f func() bool) { interromper <- f }
+	feito := make(chan struct{})
+	go func() { defer close(feito); iniciarSessaoComBackend(context.Background(), ab, p, &uiProgramaFalsa{}) }()
+	f := <-interromper
+	if f() || fechou(feito, 100*time.Millisecond) {
+		t.Fatal("tecnico conectado: a sessao do backend nao pode cair")
+	}
+	esp.Ausente()
+	if !f() || !fechou(feito, 2*time.Second) {
+		t.Fatal("so esperando: a sessao do backend tem de acabar")
+	}
+}

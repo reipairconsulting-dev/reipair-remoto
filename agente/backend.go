@@ -198,6 +198,7 @@ func montarSessaoBackend(base config, conv conversaBackend, plano planoBackend, 
 	cfg := base
 	cfg.computador = true
 	cfg.sessaoUnica = true
+	cfg.espera = novaEspera(prazoVolta)
 	cfg.entrada = plano.Controle
 	cfg.fonte = &fonteBackend{conv: conv, sessao: plano.Sessao, primeiro: ini.Ticket}
 	// "Pausada": sessao com aceite do dono e tela bloqueada (Win+L). Sem supervisao nao pausa (a loja ja foi autorizada e a senha conferida).

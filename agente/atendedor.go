@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/reipair/reipair-remoto/agente/permanente/servidor"
@@ -51,9 +50,9 @@ type Atendedor struct {
 	AntesDeIniciar func(p servidor.Pedido)
 	Agora     func() time.Time
 
-	ocupado atomic.Bool // uma janela ou sessao por vez
-
-	mu     sync.Mutex
+	mu          sync.Mutex
+	emCurso     chan struct{} // uma janela ou sessao por vez: nulo = livre; fecha quando o pedido em curso termina
+	interromper func() bool   // encerra a sessao em curso SE ela so espera a volta do tecnico (esperaTecnico.Interromper)
 	vistos map[string]int64 // nonce -> expira (unix) dos pedidos ja tratados: o mesmo pedido assinado nao vale duas vezes
 }
 
@@ -76,6 +75,66 @@ func (a *Atendedor) registrarNonce(nonce string, expira int64) bool {
 	}
 	a.vistos[nonce] = expira
 	return true
+}
+
+// tomarVez ocupa o atendimento; soltar o libera.
+func (a *Atendedor) tomarVez() (soltar func(), ok bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.emCurso != nil {
+		return nil, false
+	}
+	c := make(chan struct{})
+	a.emCurso, a.interromper = c, nil
+	return func() {
+		a.mu.Lock()
+		a.emCurso, a.interromper = nil, nil
+		a.mu.Unlock()
+		close(c)
+	}, true
+}
+
+// DefinirEspera diz como encerrar a sessao em curso se ela so estiver esperando a volta do tecnico. Vale ate o fim do pedido em curso.
+func (a *Atendedor) DefinirEspera(interromper func() bool) {
+	a.mu.Lock()
+	a.interromper = interromper
+	a.mu.Unlock()
+}
+
+// prazoSoltar e quanto o pedido novo aguarda a sessao antiga, ja encerrada, terminar de fechar.
+const prazoSoltar = 10 * time.Second
+
+// vezDaEspera atende o pedido que chegou com outro em curso: so um pedido que passa em todas as conferencias, e que ainda nao foi visto, encerra a espera
+// pela volta do tecnico. Tratar repete as conferencias depois, com a vez na mao.
+func (a *Atendedor) vezDaEspera(ctx context.Context, p servidor.Pedido) (soltar func(), ok bool) {
+	if !a.confere(p) {
+		return nil, false
+	}
+	a.mu.Lock()
+	livre, interromper := a.emCurso, a.interromper
+	_, repetido := a.vistos[p.Nonce]
+	a.mu.Unlock()
+	if repetido {
+		return nil, false
+	}
+	if livre != nil { // nulo: o pedido anterior acabou agora mesmo
+		if interromper == nil || !interromper() {
+			log.Print("pedido de conexao ignorado: ja ha um pedido ou uma sessao em andamento")
+			return nil, false
+		}
+		log.Print("pedido novo: a espera pela volta do tecnico terminou")
+		t := time.NewTimer(prazoSoltar)
+		defer t.Stop()
+		select {
+		case <-livre:
+		case <-ctx.Done():
+			return nil, false
+		case <-t.C:
+			log.Print("pedido de conexao ignorado: a sessao anterior nao terminou de fechar")
+			return nil, false
+		}
+	}
+	return a.tomarVez()
 }
 
 func (a *Atendedor) agora() time.Time {
@@ -102,22 +161,33 @@ func textoPedido(p servidor.Pedido) string {
 	return t
 }
 
-// Tratar confere e atende um pedido. Roda em goroutine propria (a presenca nao fica bloqueada).
-func (a *Atendedor) Tratar(ctx context.Context, p servidor.Pedido) {
-	if !a.ocupado.CompareAndSwap(false, true) {
-		return // ja ha um pedido ou uma sessao em andamento
-	}
-	defer a.ocupado.Store(false)
+// confere valida o pedido: assinatura do servidor, computador, validade, modo e, sem supervisao, a senha e a loja autorizada neste computador.
+func (a *Atendedor) confere(p servidor.Pedido) bool {
 	if err := p.Verificar(a.Publicas, a.Comp.ComputadorID(), a.agora()); err != nil || (p.Modo != "com_aceite" && p.Modo != "sem_supervisao") {
 		log.Print("pedido de conexao ignorado: nao confere com o servidor")
+		return false
+	}
+	if p.Modo == "sem_supervisao" && (a.SemSup == nil || a.IniciarSemSup == nil || !a.SemSup.TemSenha() || !a.SemSup.Autorizada(p.LojaID)) {
+		// Loja que o dono nao autorizou neste computador (ou computador sem senha): o pedido assinado nao basta; ninguem aceita por ele.
+		log.Print("pedido sem supervisao ignorado: loja nao autorizada neste computador")
+		return false
+	}
+	return time.Unix(p.Expira, 0).After(a.agora())
+}
+
+// Tratar confere e atende um pedido. Roda em goroutine propria (a presenca nao fica bloqueada).
+func (a *Atendedor) Tratar(ctx context.Context, p servidor.Pedido) {
+	soltar, ok := a.tomarVez()
+	if !ok {
+		if soltar, ok = a.vezDaEspera(ctx, p); !ok {
+			return
+		}
+	}
+	defer soltar()
+	if !a.confere(p) {
 		return
 	}
 	semSup := p.Modo == "sem_supervisao"
-	if semSup && (a.SemSup == nil || a.IniciarSemSup == nil || !a.SemSup.TemSenha() || !a.SemSup.Autorizada(p.LojaID)) {
-		// Loja que o dono nao autorizou neste computador (ou computador sem senha): o pedido assinado nao basta; ninguem aceita por ele.
-		log.Print("pedido sem supervisao ignorado: loja nao autorizada neste computador")
-		return
-	}
 	prazo := time.Unix(p.Expira, 0).Sub(a.agora())
 	if prazo <= 0 {
 		return

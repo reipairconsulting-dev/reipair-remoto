@@ -58,8 +58,9 @@ const (
 	TDados = "dados" // {bin, d: base64}
 
 	// Programa -> backend.
-	TEncerrar = "encerrar"
-	TVivo     = "vivo" // a cada 2 s, enviado a partir da thread da interface: sem "vivo" por 6 s o backend encerra a sessao
+	TEncerrar       = "encerrar"
+	TEncerrarEspera = "encerrar_espera" // -> resp{ok}: chegou outro pedido; encerra a sessao SO se ela espera a volta do tecnico
+	TVivo           = "vivo"            // a cada 2 s, enviado a partir da thread da interface: sem "vivo" por 6 s o backend encerra a sessao
 
 	// Resposta a um pedido com id (os dois sentidos).
 	TResp = "resp"
@@ -156,13 +157,13 @@ var tiposConhecidos = map[string]bool{
 	TOla: true, TPronto: true, TRecusado: true, TConfig: true, TErro: true, TIniciar: true,
 	TAviso: true, TConfirmarCodigo: true, TConfirmarControle: true, TFaixaSem: true, TFaixaFechar: true,
 	TVerificarSenha: true, TResultadoSenha: true, TAssinarImpressao: true, TTicket: true, TEstado: true, TFim: true,
-	TEncerrar: true, TVivo: true, TResp: true, TDadosAbrir: true, TDadosFechar: true, TDados: true,
+	TEncerrar: true, TEncerrarEspera: true, TVivo: true, TResp: true, TDadosAbrir: true, TDadosFechar: true, TDados: true,
 }
 
 // EhPedido diz se o tipo e um pedido que espera resposta (leva id).
 func EhPedido(t string) bool {
 	switch t {
-	case TConfirmarCodigo, TConfirmarControle, TVerificarSenha, TAssinarImpressao, TTicket, TAviso, TFaixaSem:
+	case TConfirmarCodigo, TConfirmarControle, TVerificarSenha, TAssinarImpressao, TTicket, TAviso, TFaixaSem, TEncerrarEspera:
 		return true
 	}
 	return false
@@ -224,7 +225,7 @@ func (m Msg) Validar() error {
 		if m.Codigo == "" || m.ID == 0 {
 			return fmt.Errorf("%w: confirmar_codigo", ErrCampo)
 		}
-	case TConfirmarControle, TVerificarSenha, TAssinarImpressao, TTicket, TAviso:
+	case TConfirmarControle, TVerificarSenha, TAssinarImpressao, TTicket, TAviso, TEncerrarEspera:
 		if m.ID == 0 {
 			return fmt.Errorf("%w: pedido sem id", ErrCampo)
 		}

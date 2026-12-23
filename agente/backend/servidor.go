@@ -66,7 +66,9 @@ type Servidor struct {
 
 	wmu     sync.Mutex
 	uma     sync.Once
-	fechado atomic.Bool // Fechar ja rodou: erro de escrita depois disso e esperado, nao e falha
+	fechado atomic.Bool   // Fechar ja rodou: erro de escrita depois disso e esperado, nao e falha
+	fim     chan struct{} // fecha junto com o pipe
+	pend    Pendentes     // pedidos do programa ao backend (encerrar_espera)
 
 	mu         sync.Mutex
 	fechaFaixa func()
@@ -74,7 +76,7 @@ type Servidor struct {
 
 // NovoServidor envolve o pipe ja conectado e conferido (o programa confere quem criou o pipe antes de mandar qualquer byte).
 func NovoServidor(rw io.ReadWriteCloser, ui Ui) *Servidor {
-	return &Servidor{rw: rw, leitor: NovoLeitor(rw), ui: ui}
+	return &Servidor{rw: rw, leitor: NovoLeitor(rw), ui: ui, fim: make(chan struct{})}
 }
 
 func (s *Servidor) enviar(m Msg) error {
@@ -102,7 +104,31 @@ func (s *Servidor) Fechar() {
 	s.uma.Do(func() {
 		s.fechado.Store(true)
 		_ = s.rw.Close()
+		close(s.fim)
 	})
+}
+
+// prazoEncerrarEspera: quanto o programa espera a decisao do backend (variavel so para os testes).
+var prazoEncerrarEspera = 3 * time.Second
+
+// EncerrarEspera pede ao backend que encerre a sessao se ela so estiver esperando a volta do tecnico. Quem decide e o backend, que sabe se ha tecnico
+// conectado. Devolve true se a sessao acabou (ou a conversa ja tinha acabado) e false se ela continua ou se nao houve resposta.
+func (s *Servidor) EncerrarEspera() bool {
+	id, resp, _ := s.pend.Novo()
+	defer s.pend.Cancelar(id)
+	if err := s.enviar(Msg{T: TEncerrarEspera, ID: id}); err != nil {
+		return s.fechado.Load()
+	}
+	t := time.NewTimer(prazoEncerrarEspera)
+	defer t.Stop()
+	select {
+	case r := <-resp:
+		return r.Ok
+	case <-s.fim:
+		return true
+	case <-t.C:
+		return false
+	}
 }
 
 // responder envia a resposta; erro de envio nao e ignorado: o pipe esta quebrado, entao registra e derruba a conversa (o backend ve o fim e fecha a sessao).
@@ -229,10 +255,12 @@ func (s *Servidor) Servir(ctx context.Context) error {
 			if q, err := base64.StdEncoding.DecodeString(m.D); err == nil && dados != nil {
 				dados.Receber(m.Bin, q)
 			}
+		case TResp:
+			_ = s.pend.Entregar(m) // resposta atrasada: descartada
 		case TFim:
 			return nil
 		default:
-			// "resp" e o resto nao sao do backend para o programa: ignorados.
+			// O resto nao e do backend para o programa: ignorados.
 		}
 	}
 }

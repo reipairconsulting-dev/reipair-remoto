@@ -69,6 +69,7 @@ type Servidor struct {
 	fechado atomic.Bool   // Fechar ja rodou: erro de escrita depois disso e esperado, nao e falha
 	fim     chan struct{} // fecha junto com o pipe
 	pend    Pendentes     // pedidos do programa ao backend (encerrar_espera)
+	vivo    time.Duration // IntervaloVivo na criacao: o batimento nunca le a variavel global
 
 	mu         sync.Mutex
 	fechaFaixa func()
@@ -76,7 +77,7 @@ type Servidor struct {
 
 // NovoServidor envolve o pipe ja conectado e conferido (o programa confere quem criou o pipe antes de mandar qualquer byte).
 func NovoServidor(rw io.ReadWriteCloser, ui Ui) *Servidor {
-	return &Servidor{rw: rw, leitor: NovoLeitor(rw), ui: ui, fim: make(chan struct{})}
+	return &Servidor{rw: rw, leitor: NovoLeitor(rw), ui: ui, fim: make(chan struct{}), vivo: IntervaloVivo}
 }
 
 func (s *Servidor) enviar(m Msg) error {
@@ -141,7 +142,7 @@ func (s *Servidor) responder(m Msg) {
 
 // batimento manda o "vivo" a cada IntervaloVivo enquanto a interface responder. Sem resposta da interface nada e enviado (o backend decide).
 func (s *Servidor) batimento(pare <-chan struct{}) {
-	t := time.NewTicker(IntervaloVivo)
+	t := time.NewTicker(s.vivo)
 	defer t.Stop()
 	for {
 		if s.ui.Vivo() {

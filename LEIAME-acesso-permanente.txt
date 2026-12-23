@@ -61,6 +61,13 @@ GERAR O INSTALADOR (nao gerado: o Inno Setup nao esta instalado neste computador
   Modo silencioso e RECUSADO de proposito (trava 10 da 2.3.65.9).
 
 =====================================================================================
+0.8.1  RECONEXAO SEM ESPERA  -  A VALIDAR NO WINDOWS REAL
+=====================================================================================
+Se a sessao cair e o tecnico pedir de novo, o pedido novo encerra na hora a espera de 20 s da sessao antiga. So vale quando NAO ha tecnico conectado e o
+pedido passa em todas as conferencias (assinatura, computador, validade, nonce e, sem supervisao, senha criada e loja autorizada). Aceite e senha nao mudam.
+ROTEIRO: 1) conecte sem supervisao; 2) feche a aba do tecnico; 3) abra de novo e clique em Conectar sem supervisao; deve pedir a senha e abrir sem erro.
+
+=====================================================================================
 0.8.0  COPIAR, COLAR E ARQUIVOS  -  A VALIDAR NO WINDOWS REAL
 =====================================================================================
 Canal proprio ("dados", agente/dados), ligado so depois de o dono liberar o controle (ou da senha, sem supervisao). Quem le e grava e sempre o PROGRAMA, como o

@@ -22,6 +22,7 @@
 // verificacao e calculado nas pontas (protocolo/sas.go, pagina/regras.js).
 
 import { ehUuid, verificarTicket, TICKET_TOLERANCIA_RELOGIO_SEGUNDOS } from "./dominio/ticket.js";
+import { SUBPROTOCOLO_ESTADO, abrirPasse, passeDoCabecalho } from "./dominio/passe-estado.js";
 import { impressaoDoSdp } from "./dominio/sdp.js";
 import { LimiteTaxa } from "./dominio/limite.js";
 import { SUBPROTOCOLO, ticketDoCabecalho } from "./dominio/subprotocolo.js";
@@ -32,6 +33,9 @@ import {
 const PAPEIS = ["agente", "tecnico"];
 const REPASSAVEIS = new Set(["oferta", "resposta", "candidato"]);
 const VERSAO = 1; // protocolo.Versao
+const ROTA_AO_VIVO = "/estado-ao-vivo";
+const OBSERVADORES_MAX = 20; // telas acompanhando o mesmo computador
+const OBSERVACAO_MAX_MS = 2 * 60 * 60_000; // depois disso a tela pede passe novo, e o banco confere o acesso de novo
 const TAMANHO_MAX = 64 * 1024; // igual a protocolo.SinalTamanhoMax
 const MOTIVO_RECUSA = "entrada recusada"; // igual a protocolo.MotivoRecusa
 const TENTATIVAS_POR_MINUTO = 10; // por IP, por sessao
@@ -86,6 +90,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/presenca") return presenca(request, env, url);
+    if (url.pathname === ROTA_AO_VIVO) return estadoAoVivo(request, env, url);
     if (url.pathname.startsWith("/interno/")) return interno(request, env, url);
     if (url.pathname !== "/ws") {
       // A8: a pagina de teste so existe em modo dev; em producao nao e servida.
@@ -144,6 +149,16 @@ async function presenca(request, env, _url) {
   return env.PRES.get(env.PRES.idFromName("pres:" + v.payload.cid)).fetch(request);
 }
 
+// ESTADO AO VIVO (24/12/2026): a lista do ReiPairSyS deixa de perguntar de tempos em tempos. A tela abre um WebSocket por computador, com o passe cifrado
+// emitido pela Edge, e o objeto de presenca avisa quando o computador liga ou desliga. O passe e conferido aqui SEM ESTADO, antes de tocar no objeto.
+async function estadoAoVivo(request, env, url) {
+  if (request.headers.get("Upgrade") !== "websocket") return new Response("esperava WebSocket", { status: 426 });
+  if (!origemPermitida(request.headers.get("Origin"), env, url.origin)) return new Response("origem nao permitida", { status: 403 });
+  const v = await abrirPasse(passeDoCabecalho(request.headers.get("Sec-WebSocket-Protocol")), env.REMOTO_TICKET_SECRET, Math.floor(Date.now() / 1000));
+  if (!v.ok) { registrar("recusa", { motivo: v.erro, etapa: "estado_ao_vivo" }); return recusa(); }
+  return env.PRES.get(env.PRES.idFromName("pres:" + v.cid)).fetch(request);
+}
+
 // Rotas internas (so a Edge): HMAC com REMOTO_INTERNO_SECRET e carimbo. Resposta sempre neutra em caso de recusa.
 async function interno(request, env, url) {
   if (request.method !== "POST") return new Response("nao encontrado", { status: 404 });
@@ -188,12 +203,41 @@ export class Presenca {
   constructor(state, env) {
     this.state = state;
     this.env = env || {};
+    this.agora = () => Date.now();
+    // "ping" da tela que acompanha o estado: respondido pelo runtime sem acordar o objeto (o programa usa ping de protocolo, nao este texto).
+    try {
+      if (state && typeof state.setWebSocketAutoResponse === "function" && typeof WebSocketRequestResponsePair === "function") {
+        state.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING_PEDIDO, PING_RESPOSTA));
+      }
+    } catch (_) { /* sem auto-resposta: o ping cai em webSocketMessage e e descartado */ }
   }
 
   anexo(ws) { try { return ws.deserializeAttachment() || {}; } catch (_) { return {}; } }
   gravar(ws, m) { try { ws.serializeAttachment({ ...this.anexo(ws), ...m }); } catch (_) { /* fechado */ } }
   enviar(ws, obj) { try { ws.send(JSON.stringify(obj)); return true; } catch (_) { return false; } }
   presentes() { return this.state.getWebSockets().filter((w) => this.anexo(w).estado === "presente"); }
+  observadores() { return this.state.getWebSockets().filter((w) => this.anexo(w).estado === "observador"); }
+
+  // Avisa as telas so quando o estado MUDOU para elas. `saindo` = socket que esta fechando (nao conta, mesmo que o anexo dele nao possa mais ser gravado).
+  avisarObservadores(saindo = null) {
+    const online = this.presentes().some((w) => w !== saindo);
+    for (const ws of this.observadores()) {
+      const a = this.anexo(ws);
+      if (a.ate <= this.agora()) { this.gravar(ws, { estado: "fechando" }); try { ws.close(1000, "prazo"); } catch (_) { /* fechado */ } continue; }
+      if (a.online !== online && this.enviar(ws, { v: 1, tipo: "estado", online })) this.gravar(ws, { online });
+    }
+  }
+
+  async aceitarObservador(request) {
+    const v = await abrirPasse(passeDoCabecalho(request.headers.get("Sec-WebSocket-Protocol")), this.env.REMOTO_TICKET_SECRET, Math.floor(this.agora() / 1000));
+    if (!v.ok || this.observadores().filter((w) => this.anexo(w).ate > this.agora()).length >= OBSERVADORES_MAX) return recusa();
+    const [cliente, servidor] = Object.values(new WebSocketPair());
+    this.state.acceptWebSocket(servidor);
+    const online = this.presentes().length > 0;
+    servidor.serializeAttachment({ estado: "observador", online, ate: this.agora() + OBSERVACAO_MAX_MS });
+    this.enviar(servidor, { v: 1, tipo: "estado", online });
+    return new Response(null, { status: 101, webSocket: cliente, headers: { "Sec-WebSocket-Protocol": SUBPROTOCOLO_ESTADO } });
+  }
 
   async fetch(request) {
     const url = new URL(request.url);
@@ -209,6 +253,7 @@ export class Presenca {
       return jsonResp({ entregue });
     }
     if (request.headers.get("Upgrade") !== "websocket") return new Response("esperava WebSocket", { status: 426 });
+    if (url.pathname === ROTA_AO_VIVO) return this.aceitarObservador(request);
     // defesa em profundidade: o objeto confere a credencial de novo (quem chega aqui pode nao ter vindo do Worker de borda)
     const cred = credencialDoCabecalho(request.headers.get("Sec-WebSocket-Protocol"));
     const v = cred ? await verificarCredencial(cred, chavesDoServidor(this.env.REMOTO_SERVIDOR_PUB), Math.floor(Date.now() / 1000)) : { ok: false };
@@ -224,6 +269,7 @@ export class Presenca {
   async webSocketMessage(ws, mensagem) {
     if (typeof mensagem !== "string" || mensagem.length > 16 * 1024) return;
     const a = this.anexo(ws);
+    if (a.estado === "observador") return; // a tela so escuta: nada que ela mande tem efeito
     let m;
     try { m = JSON.parse(mensagem); } catch (_) { return; }
     if (!m || m.v !== 1 || m.tipo !== "presenca" || m.dispositivo !== a.cid) {
@@ -255,16 +301,23 @@ export class Presenca {
       }
       this.gravar(ws, { estado: "presente", nonce: null });
       this.enviar(ws, { v: 1, tipo: "presenca_ok" });
+      this.avisarObservadores();
     }
     // estado "presente": mensagens do programa (resposta_pedido etc.) nao tem efeito no Worker
   }
 
   async webSocketClose(ws, codigo, motivo) {
+    const eraPresente = this.anexo(ws).estado === "presente";
     this.gravar(ws, { estado: "fechando" });
     try { ws.close(codigo === 1005 || codigo === 1006 ? 1000 : codigo, motivo); } catch (_) { /* fechado */ }
+    if (eraPresente) this.avisarObservadores(ws);
   }
 
-  async webSocketError(ws) { this.gravar(ws, { estado: "fechando" }); }
+  async webSocketError(ws) {
+    const eraPresente = this.anexo(ws).estado === "presente";
+    this.gravar(ws, { estado: "fechando" });
+    if (eraPresente) this.avisarObservadores(ws);
+  }
 }
 
 // Par pedido/resposta do keepalive da sinalizacao (a pagina do tecnico manda PING_PEDIDO a cada 25 s).

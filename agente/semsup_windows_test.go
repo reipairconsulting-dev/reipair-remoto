@@ -114,30 +114,6 @@ func TestCaixaCriarSenhaCancelarDevolveFalso(t *testing.T) {
 	}
 }
 
-func TestFaixaSemSupervisaoTemEncerrarEFechaSozinha(t *testing.T) {
-	var encerrou atomic.Bool
-	fechar := faixaSemSupervisao("Loja Teste", func() { encerrou.Store(true) })
-	h := acharJanela(t, "ReiPair Remoto: acesso sem supervisão")
-	cls, _ := windows.UTF16PtrFromString("BUTTON")
-	txt, _ := windows.UTF16PtrFromString("Encerrar")
-	b, _, _ := pFindWindowEx.Call(h, 0, uintptr(unsafe.Pointer(cls)), uintptr(unsafe.Pointer(txt)))
-	if b == 0 {
-		t.Fatal("a faixa precisa do botao Encerrar")
-	}
-	pSendMessage.Call(b, bmClick, 0, 0)
-	for i := 0; i < 100 && !encerrou.Load(); i++ {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !encerrou.Load() {
-		t.Fatal("Encerrar deve chamar a funcao da sessao")
-	}
-	fechar()
-	fechar() // idempotente
-	if v, _, _ := pIsWindow.Call(h); v != 0 {
-		t.Fatal("a faixa deve sumir ao fechar")
-	}
-}
-
 type cmdFalso struct {
 	inicio chan bool
 }

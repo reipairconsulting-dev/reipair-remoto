@@ -156,7 +156,7 @@ func textoPedido(p servidor.Pedido) string {
 		t += "\nATENÇÃO: é a primeira vez que esta loja pede acesso a este computador. " +
 			"Banco, órgão público e central de cartão NUNCA pedem acesso remoto.\n"
 	}
-	t += "\nAntes de qualquer imagem sair daqui, você ainda confirma um código de verificação. Uma faixa de aviso fica visível durante toda a sessão.\n\n" +
+	t += "\nAntes de qualquer imagem sair daqui, você ainda confirma um código de verificação. Durante toda a sessão aparece um ícone do ReiPair Remoto ao lado do relógio, e nele você pode encerrar o acesso.\n\n" +
 		"SIM = aceitar.  NÃO = recusar.\nSe você não reconhece esta loja ou não pediu este atendimento, clique NÃO.\n\n(texto " + versaoTextoPedido + ")"
 	return t
 }

@@ -7,14 +7,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 // Win32 do acesso sem supervisao (2.3.65.25.8): (1) caixa "Criar senha" com duas digitacoes e a opcao de iniciar com o Windows; (2) pergunta
-// "Permitir que esta loja acesse sem supervisao?" depois do Aceitar; (3) faixa fixa "Loja X esta acessando este computador [Encerrar]".
+// "Permitir que esta loja acesse sem supervisao?" depois do Aceitar; (3) o icone da sessao (icone_sessao_windows.go).
 // So user32/gdi32 (mesma tecnica de janela_id_windows.go e aviso_windows.go): nenhuma biblioteca nova.
 
 var (
@@ -98,7 +97,7 @@ func perguntarPermitirSemSupervisao(loja string) bool {
 	return caixaSimNao("ReiPair Remoto: acesso sem supervisão",
 		"Permitir que a loja "+loja+" acesse este computador SEM SUPERVISÃO?\n\n"+
 			"Nas próximas vezes, enquanto o ReiPair Remoto estiver aberto, esta loja poderá entrar sem você clicar em Aceitar, "+
-			"mas só depois de digitar a senha que você criou. Uma faixa de aviso aparece na tela em toda sessão e você pode encerrar a qualquer momento.\n\n"+
+			"mas só depois de digitar a senha que você criou. Em toda sessão aparece um ícone ao lado do relógio, e nele você pode encerrar a qualquer momento.\n\n"+
 			"Você pode tirar esta loja da lista quando quiser, na janela do programa.\n\n"+
 			"SIM = permitir.  NÃO = continuar pedindo Aceitar a cada acesso.")
 }
@@ -239,7 +238,7 @@ func dialogoCriarSenha(pai uintptr, criar func(senha, confirmacao string, inicio
 		criarFilhoDe(hw, "STATIC", "Permitir acesso sem supervisão", ssLeft, 0, 20, 14, 410, 24, 0, fb)
 		criarFilhoDe(hw, "STATIC", "Só faça isso se você quer que uma loja acesse este computador sem você estar presente. "+
 			"Você cria uma senha aqui; o técnico a digita no ReiPairSyS. A senha fica só neste computador (guardada de forma protegida) e só funciona com o programa aberto. "+
-			"Mesmo assim, uma faixa de aviso aparece na tela em toda sessão.", ssLeft, 0, 20, 42, 410, 90, 0, fp)
+			"Mesmo assim, o ícone do ReiPair Remoto ao lado do relógio avisa em toda sessão.", ssLeft, 0, 20, 42, 410, 90, 0, fp)
 		criarFilhoDe(hw, "STATIC", "Senha (mínimo de 12 caracteres)", ssLeft, 0, 20, 140, 410, 20, 0, fp)
 		d.hS1 = criarFilhoDe(hw, "EDIT", "", wsTabStop|esPassword|esAutoHScroll, wsExClientEdge, 20, 162, 410, 26, 0, fp)
 		criarFilhoDe(hw, "STATIC", "Repita a senha", ssLeft, 0, 20, 196, 410, 20, 0, fp)
@@ -273,126 +272,4 @@ func dialogoCriarSenha(pai uintptr, criar func(senha, confirmacao string, inicio
 	}()
 	<-feito
 	return d.ok
-}
-
-// ---- Faixa fixa "Loja X esta acessando este computador [Encerrar]" ----
-
-const idEncerrarFaixa = 2001
-
-var (
-	faixasMu     sync.Mutex
-	faixaPorWnd  = map[uintptr]func(){}
-	classeFaixa  sync.Once
-	cbFaixa      uintptr
-	pincelFaixa  uintptr
-	larguraFaixa = 660
-	alturaFaixa  = 40
-)
-
-func procFaixa(hwnd, msg, wp, lp uintptr) uintptr {
-	switch msg {
-	case wmCommand:
-		if wp&0xFFFF == idEncerrarFaixa {
-			faixasMu.Lock()
-			f := faixaPorWnd[hwnd]
-			faixasMu.Unlock()
-			if f != nil {
-				f()
-			}
-		}
-		return 0
-	case wmCtlColorStat:
-		pSetBkMode.Call(wp, 1) // texto transparente sobre o fundo ambar
-		pSetTextColor.Call(wp, 0x00000000)
-		return pincelFaixa
-	case wmClose:
-		return 0 // so a sessao fecha a faixa
-	}
-	r, _, _ := pDefWindowProc.Call(hwnd, msg, wp, lp)
-	return r
-}
-
-// faixaSemSupervisao mostra a faixa sempre no topo, sem tirar o foco de quem esta usando o computador, e devolve a funcao que a fecha. So avisa:
-// o botao Encerrar chama `encerrar` (que fecha a sessao). Nao pede nada.
-func faixaSemSupervisao(loja string, encerrar func()) func() {
-	fechar, _ := faixaSemSupervisaoOk(loja, encerrar)
-	return fechar
-}
-
-// faixaSemSupervisaoOk e faixaSemSupervisao e diz tambem se a faixa EXISTE de fato (o backend so libera a sessao depois desse ok).
-func faixaSemSupervisaoOk(loja string, encerrar func()) (func(), bool) {
-	pronta := make(chan struct{})
-	fim := make(chan struct{})
-	var criada atomic.Bool
-	var tid uint32
-	go func() {
-		defer close(fim)
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
-		t, _, _ := pGetCurrentThreadID.Call()
-		tid = uint32(t)
-		classeFaixa.Do(func() {
-			cbFaixa = syscall.NewCallback(procFaixa)
-			pincelFaixa, _, _ = pCreateSolidBrush.Call(0x00B3ECFF) // ambar claro (BGR)
-		})
-		inst, _, _ := pGetModuleHandle.Call(0)
-		classe, _ := windows.UTF16PtrFromString("ReiPairRemotoFaixa")
-		wc := wndClassEx{Size: uint32(unsafe.Sizeof(wndClassEx{})), WndProc: cbFaixa, Instance: inst, Background: pincelFaixa, ClassName: classe}
-		pRegisterClassEx.Call(uintptr(unsafe.Pointer(&wc)))
-		titulo, _ := windows.UTF16PtrFromString("ReiPair Remoto: acesso sem supervisão")
-		cx, _, _ := pGetSystemMetricsAvis.Call(0)
-		x := (int(cx) - larguraFaixa) / 2
-		if x < 0 {
-			x = 0
-		}
-		hw, _, _ := pCreateWindowEx.Call(wsExTopmost|wsExToolWindow|wsExNoActivate, uintptr(unsafe.Pointer(classe)), uintptr(unsafe.Pointer(titulo)),
-			uintptr(wsPopup|wsVisibleBit|wsBorder), uintptr(x), 34, uintptr(larguraFaixa), uintptr(alturaFaixa), 0, 0, inst, 0)
-		if hw == 0 {
-			close(pronta)
-			return
-		}
-		faixasMu.Lock()
-		faixaPorWnd[hw] = encerrar
-		faixasMu.Unlock()
-		fp := fonte(16, 700)
-		criarFilhoDe(hw, "STATIC", "A loja "+loja+" está acessando este computador", ssLeft|ssCenterImage, 0, 12, 4, larguraFaixa-150, 30, 0, fp)
-		criarFilhoDe(hw, "BUTTON", "Encerrar", bsPushButton, 0, larguraFaixa-120, 5, 100, 28, idEncerrarFaixa, fp)
-		criada.Store(true)
-		close(pronta)
-		var m mensagemWin
-		for {
-			r, _, _ := pGetMessage.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
-			if int32(r) <= 0 {
-				break
-			}
-			pTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
-			pDispatchMessage.Call(uintptr(unsafe.Pointer(&m)))
-		}
-		faixasMu.Lock()
-		delete(faixaPorWnd, hw)
-		faixasMu.Unlock()
-		pDestroyWindow.Call(hw)
-	}()
-	select {
-	case <-pronta:
-	case <-time.After(3 * time.Second):
-	}
-	ok := criada.Load()
-	var uma sync.Once
-	return func() {
-		uma.Do(func() {
-			select {
-			case <-fim: // a thread ja saiu (ex.: Encerrar): o numero dela pode ter sido reaproveitado, nao se manda nada
-				return
-			default:
-			}
-			if tid != 0 {
-				pPostThreadMessage.Call(uintptr(tid), wmQuit, 0, 0)
-			}
-			select {
-			case <-fim:
-			case <-time.After(3 * time.Second):
-			}
-		})
-	}, ok
 }

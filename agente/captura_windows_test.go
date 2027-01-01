@@ -3,6 +3,7 @@
 package main
 
 import (
+	"time"
 	"errors"
 	"fmt"
 	"image"
@@ -93,23 +94,49 @@ func TestNovaCapturaCaiParaGDIQuandoDXGIFalha(t *testing.T) {
 	}
 }
 
-func TestAvisoDeSessaoAtivaCriaEFechaAJanela(t *testing.T) {
-	j := novaJanelaAviso("teste")
-	if j.hwnd == 0 {
-		t.Skip("sem estacao de janelas para criar a faixa")
+// O icone fica ao lado do relogio; nenhuma janela aparece na tela (decisao do Davi, 28/12/2026).
+func TestIconeDaSessaoExisteSemJanelaVisivelEEncerra(t *testing.T) {
+	a := novoAviso().(*avisoWindows)
+	if a.Visivel() || a.Responde() {
+		t.Fatal("sem sessao nao ha icone: o backend nao pode receber ok")
 	}
-	if !j.existe() {
-		t.Fatal("a janela deveria existir")
-	}
-	j.definirTexto("outro texto")
-	j.fechar()
-	if j.existe() {
-		t.Fatal("a janela deveria ter sido destruida")
-	}
-
-	a := novoAviso()
 	a.Atualizar(true, false)
+	if !a.Visivel() {
+		a.Atualizar(false, false)
+		t.Skip("sem barra de tarefas nesta maquina para criar o icone")
+	}
+	ic := a.vista.Load()
+	visivel := u32.NewProc("IsWindowVisible")
+	if v, _, _ := visivel.Call(ic.hwnd); v != 0 {
+		t.Fatal("nenhuma janela pode aparecer na tela")
+	}
+	if !a.Responde() {
+		t.Fatal("a thread do icone deve responder")
+	}
+	encerrou := make(chan struct{}, 2)
+	a.AoEncerrar(func() { encerrou <- struct{}{} })
+	// O acesso sem supervisao usa o MESMO icone.
+	fechar, ok := faixaSemSupervisaoOk("Loja Teste", func() { encerrou <- struct{}{} })
+	if !ok || iconeDonos != 2 || iconeAtual != ic {
+		t.Fatalf("um icone so: ok=%v donos=%d", ok, iconeDonos)
+	}
 	a.Atualizar(true, true)
+	if ic.loja != "Loja Teste" || !ic.controle {
+		t.Fatal("o icone diz a loja e se ha controle")
+	}
+	pSendMessage.Call(ic.hwnd, wmEncerrarTestes, 0, 0)
+	select {
+	case <-encerrou:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Encerrar acesso deve chamar a funcao da sessao")
+	}
 	a.Atualizar(false, false)
-	a.Atualizar(false, false)
+	if a.Visivel() || !ic.existe() {
+		t.Fatal("o icone fica enquanto o outro dono o usa")
+	}
+	fechar()
+	fechar() // idempotente
+	if ic.existe() || ic.responde(time.Second) || iconeAtual != nil {
+		t.Fatal("no fim o icone some")
+	}
 }

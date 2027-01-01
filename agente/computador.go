@@ -39,7 +39,7 @@ const (
 	ctxRetirarLoja      = "retirar-loja"
 	ctxSenhaErrada      = "senha-errada"
 	ctxSenhaCorreta     = "senha-correta"
-	versaoTextoPedido = "agente-v3-2026-11-28"
+	versaoTextoPedido = "agente-v4-2027-01-01"
 	renovarFaltando   = 48 * time.Hour // renova quando faltar 2 dias para vencer
 )
 
@@ -73,6 +73,9 @@ type Computador struct {
 func (c *Computador) agora() time.Time {
 	if c.Agora != nil {
 		return c.Agora()
+	}
+	if c.Edge != nil {
+		return c.Edge.Relogio.agora()
 	}
 	return time.Now()
 }
@@ -157,16 +160,25 @@ func (c *Computador) Registrar(ctx context.Context) error {
 		return nil
 	}
 	pub := c.Chave.Publica()
-	sig, carimbo, err := c.assinar(ctxRegistro, "-", pub)
-	if err != nil {
-		return err
-	}
-	status, r, err := c.Edge.post(ctx, funcConsentir, map[string]any{
-		"acao": "registrar_computador", "chave_publica": c.Chave.PublicaTexto(), "so": "windows", "versao_agente": c.Versao,
-		"host": c.HostAPI, "carimbo": carimbo, "assinatura": sig,
-	})
-	if err != nil {
-		return err
+	var status int
+	var r respostaEdge
+	for tentativa := 0; ; tentativa++ {
+		desvio := c.Edge.Relogio.desvio.Load()
+		sig, carimbo, err := c.assinar(ctxRegistro, "-", pub)
+		if err != nil {
+			return err
+		}
+		status, r, err = c.Edge.post(ctx, funcConsentir, map[string]any{
+			"acao": "registrar_computador", "chave_publica": c.Chave.PublicaTexto(), "so": "windows", "versao_agente": c.Versao,
+			"host": c.HostAPI, "carimbo": carimbo, "assinatura": sig,
+		})
+		if err != nil {
+			return err
+		}
+		// A primeira resposta ensina a hora do servidor: se o relogio daqui estava errado, assina de novo na hora certa, uma vez so.
+		if r.OK || tentativa > 0 || c.Edge.Relogio.desvio.Load() == desvio {
+			break
+		}
 	}
 	if status != http.StatusOK || !r.OK || !servidor.IDValido(r.IDPublico) || !reSessaoUUID.MatchString(r.ComputadorID) || !reCredencial.MatchString(r.Credencial) {
 		return mensagemErroEdge(status, r.Erro)

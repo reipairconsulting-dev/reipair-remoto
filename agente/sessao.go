@@ -210,9 +210,12 @@ func NovaSessao(cfg config, amb ambiente, enviarWS func(any)) (*Sessao, error) {
 // iniciar mostra o aviso de sessao ativa e, se a entrada foi pedida, pergunta
 // ao dono do computador (sem bloquear a sinalizacao).
 func (s *Sessao) iniciar() {
+	if a, ok := s.amb.aviso.(interface{ AoEncerrar(func()) }); ok {
+		a.AoEncerrar(func() { s.Fechar() })
+	}
 	s.amb.aviso.Atualizar(true, false)
 	if s.cfg.semSup != nil && s.amb.faixaSem != nil {
-		// Faixa fixa em TODA sessao sem supervisao: "Loja X esta acessando este computador [Encerrar]". So avisa; Encerrar fecha a sessao.
+		// Em TODA sessao sem supervisao o icone ao lado do relogio diz o nome da loja e tem "Encerrar acesso", que fecha a sessao.
 		s.fechaFaixa = s.amb.faixaSem(s.cfg.semSup.Loja, func() { go s.Fechar() })
 	}
 	if s.cfg.verif != nil {

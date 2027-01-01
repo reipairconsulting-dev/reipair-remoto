@@ -89,6 +89,9 @@ func iniciarSessaoComBackend(ctx context.Context, ab abridorBackend, p paramsBac
 		log.Printf("backend: iniciar: %v; a sessao roda local", err)
 		return false
 	}
+	if u, ok := ui.(interface{ AoEncerrar(func()) }); ok {
+		u.AoEncerrar(func() { _ = srv.Encerrar() })
+	}
 	log.Print("backend: sessao em andamento pelo backend SYSTEM")
 	if p.DefinirEspera != nil {
 		p.DefinirEspera(srv.EncerrarEspera)
@@ -113,8 +116,9 @@ type uiPrograma struct {
 	sessao    string
 	ctx       context.Context
 
-	mu sync.Mutex
-	av indicador
+	mu       sync.Mutex
+	av       indicador
+	encerrar func()
 }
 
 var _ backend.Ui = (*uiPrograma)(nil)
@@ -124,6 +128,9 @@ func (u *uiPrograma) Aviso(ativo, controle bool) bool {
 	u.mu.Lock()
 	if u.av == nil {
 		u.av = u.novoAviso()
+		if a, ok := u.av.(interface{ AoEncerrar(func()) }); ok && u.encerrar != nil {
+			a.AoEncerrar(u.encerrar)
+		}
 	}
 	av := u.av
 	u.mu.Unlock()
@@ -135,6 +142,16 @@ func (u *uiPrograma) Aviso(ativo, controle bool) bool {
 		return v.Visivel()
 	}
 	return true
+}
+
+// AoEncerrar guarda o que o "Encerrar acesso" do icone faz; vale antes e depois de o aviso existir.
+func (u *uiPrograma) AoEncerrar(f func()) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.encerrar = f
+	if a, ok := u.av.(interface{ AoEncerrar(func()) }); ok {
+		a.AoEncerrar(f)
+	}
 }
 
 // Vivo: a thread da interface atende mensagens agora? Sem indicador nativo (testes, fora do Windows) nao ha thread a vigiar.

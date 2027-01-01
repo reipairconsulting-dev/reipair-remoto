@@ -22,7 +22,7 @@ import (
 // servidor e, quando chega um pedido ASSINADO pelo servidor, pergunta Aceitar/Recusar com a loja e o tecnico conferidos. Aceitou: entra na sessao ja
 // existente (WebRTC, codigo de verificacao, liberado, video) com as travas de sempre (faixa de aviso, controle numa segunda pergunta).
 
-const versaoPrograma = "0.8.1"
+const versaoPrograma = "0.8.2"
 
 // telaPrincipal e a janela do programa (Win32 no Windows; console nos testes e fora dele).
 type telaPrincipal interface {
@@ -165,7 +165,7 @@ func rodarComputador(c config) {
 			break
 		}
 		log.Printf("registro: %v", err)
-		tela.Mostrar("", "Sem conexão, tentando de novo...")
+		tela.Mostrar("", textoFalhaRegistro(err))
 		if !esperar(ctx, bo.proxima()) {
 			return
 		}
@@ -188,7 +188,7 @@ func rodarComputador(c config) {
 	painel := &painelSemSup{comp: comp, ss: ss, tela: tela, ctx: ctx}
 	tela.SemSupervisao(painel, painel.estado(""))
 
-	at := &Atendedor{Comp: comp, Publicas: servidor.Publicas, Confirmar: confirmarPedidoLocal, SemSup: ss, PerguntarPermitir: perguntarPermitirSemSupervisao}
+	at := &Atendedor{Comp: comp, Agora: comp.agora, Publicas: servidor.Publicas, Confirmar: confirmarPedidoLocal, SemSup: ss, PerguntarPermitir: perguntarPermitirSemSupervisao}
 	at.AoAceitar = func(p servidor.Pedido) {
 		tela.Aceitos(linhasAceitos(registrarAceito(pasta, p.Loja, p.Tecnico, time.Now())))
 		tela.AtualizarSemSup(painel.estado("")) // o aceite pode ter autorizado a loja
@@ -203,7 +203,7 @@ func rodarComputador(c config) {
 			return false
 		}
 		ui := &uiPrograma{novoAviso: novoAviso, tela: tela, ss: ss, comp: comp, chave: chave, sessao: sessao, ctx: ctx}
-		tela.Estado("Sessão em andamento. Uma faixa de aviso fica no topo da tela.")
+		tela.Estado("Sessão em andamento. Veja o ícone ao lado do relógio.")
 		usou := iniciarSessaoComBackend(ctx, abridorBackendReal(), paramsBackend{Pedido: *ped, Sessao: sessao, Ticket: ticket, Controle: controle,
 			SemSup: semSup, Loja: loja, TOTP: semSup && ss.TOTPAtivo(), DefinirEspera: at.DefinirEspera}, ui)
 		if usou {
@@ -242,7 +242,7 @@ func rodarComputador(c config) {
 		amb.faixaSem = faixaSemSupervisao
 		fimAjudante := prepararTelaSegura(&amb, controle, entrada.NovoSendInput(), pedidoAtual.Load())
 		amb.aviso.Atualizar(false, false)
-		tela.Estado("Sessão sem supervisão em andamento. Uma faixa de aviso fica no topo da tela.")
+		tela.Estado("Sessão sem supervisão em andamento. Veja o ícone ao lado do relógio.")
 		executarSessao(ctx, cfg, amb)
 		fimAjudante()
 		tela.Estado("Pronto: o técnico pode pedir acesso com o ID acima.")
@@ -265,7 +265,7 @@ func rodarComputador(c config) {
 			amb.confirmar = confirmarControleLocal // o controle continua sendo uma segunda pergunta (S3)
 		}
 		amb.aviso.Atualizar(false, false)
-		tela.Estado("Sessão em andamento. Uma faixa de aviso fica no topo da tela.")
+		tela.Estado("Sessão em andamento. Veja o ícone ao lado do relógio.")
 		executarSessao(ctx, cfg, amb)
 		fimAjudante()
 		tela.Estado("Pronto: o técnico pode pedir acesso com o ID acima.")

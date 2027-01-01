@@ -121,8 +121,9 @@ func textoConsentimento(i infoSessao) string {
 
 // clienteEdge chama as Edge Functions publicas da sessao assistida. Base e fixa em producao.
 type clienteEdge struct {
-	Base string // sem barra final
-	HTTP *http.Client
+	Base    string // sem barra final
+	HTTP    *http.Client
+	Relogio relogioServidor // hora do servidor, aprendida das respostas
 }
 
 func novoClienteEdgeProducao() *clienteEdge {
@@ -189,11 +190,16 @@ func (c *clienteEdge) post(ctx context.Context, funcao string, corpo any) (int, 
 	if cli == nil {
 		cli = http.DefaultClient
 	}
+	envio := time.Now()
 	resp, err := cli.Do(req)
 	if err != nil {
-		return 0, r, fmt.Errorf("%w: sem conexao com o servidor", errEdgeIndisponivel)
+		if erroDeData(err) {
+			return 0, r, fmt.Errorf("%w: %w", errEdgeIndisponivel, errDataErrada)
+		}
+		return 0, r, fmt.Errorf("%w: %w", errEdgeIndisponivel, errSemRede)
 	}
 	defer resp.Body.Close()
+	c.Relogio.aprender(resp, envio, time.Now())
 	dados, err := io.ReadAll(io.LimitReader(resp.Body, edgeRespostaMx))
 	if err != nil {
 		return resp.StatusCode, r, fmt.Errorf("%w: resposta interrompida", errEdgeIndisponivel)
@@ -201,6 +207,8 @@ func (c *clienteEdge) post(ctx context.Context, funcao string, corpo any) (int, 
 	_ = json.Unmarshal(dados, &r) // corpo que nao e JSON fica com ok=false e vale so o status
 	return resp.StatusCode, r, nil
 }
+
+var errSemRede = errors.New("sem conexao com o servidor")
 
 // errosEdge e a lista FECHADA de codigos que as Edge Functions do programa devolvem (ErroPublico de
 // _shared/remoto-publico.ts, mais os da Edge do ticket). Codigo fora da lista cai em mensagem generica.
